@@ -12,11 +12,11 @@ pub(super) fn content(path: &Path, old: Option<&str>, new: &str) -> v2::ToolCall
     }
     .file_type(v2::DiffFileType::Text);
     let diff = v2::Diff::new(vec![change]);
-    v2::ToolCallContent::Diff(if old == Some(new) {
+    v2::ToolCallContent::Diff(Box::new(if old == Some(new) {
         diff
     } else {
         diff.with_patch(v2::DiffPatch::new(patch(path, old, new)))
-    })
+    }))
 }
 
 /// ACP requires absolute paths and Git quoting, without a/ or b/ prefixes:
