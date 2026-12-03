@@ -8,6 +8,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.3](https://github.com/euri10/acp-llm-adapter/compare/v0.10.2...v0.10.3) - 2026-12-03
+
+### Fixed
+
+- *(deps)* upgrade agent-client-protocol to 5.6.1
+- *(deps)* bump yanked pin-project-lite to 0.2.19
+- *(pricing)* refresh Groq gpt-oss rates
+
+### Other
+
+- Merge pull request #111 from euri10/dependabot/cargo/ignore-0.4.35
+- Merge pull request #112 from euri10/dependabot/cargo/globset-0.4.22
+- Merge pull request #114 from euri10/dependabot/cargo/rmcp-3.12.0
+- *(deps)* bump clap from 4.6.9 to 4.6.10
+- *(deps)* bump rmcp from 3.11.0 to 3.12.0
+- *(deps)* bump globset from 0.4.21 to 0.4.22
+- *(deps)* bump ignore from 0.4.34 to 0.4.35
+- *(deps)* bump actions/setup-node from 6 to 7
+
 ## [0.10.2](https://github.com/euri10/acp-llm-adapter/compare/v0.10.1...v0.10.2) - 2026-11-24
 
 ### Fixed
