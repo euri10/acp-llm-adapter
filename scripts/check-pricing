@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Scheduled provider-price drift check; never invoked by tests or push CI."""
 
-from decimal import Decimal, ROUND_DOWN
+from decimal import Decimal
 from html.parser import HTMLParser
 from pathlib import Path
 import re
@@ -101,7 +101,7 @@ def check_deepseek(source):
 
 
 def check_groq(source, model):
-    # Fetched 2026-11-24: https://console.groq.com/docs/model/openai/gpt-oss-120b
+    # Fetched 2026-12-03: https://console.groq.com/docs/model/openai/gpt-oss-120b
     # and https://console.groq.com/docs/model/openai/gpt-oss-20b
     page = fetch(f"https://console.groq.com/docs/model/{model}")
     text = " ".join(" ".join(page.text).split())
@@ -110,10 +110,15 @@ def check_groq(source, model):
         raise ValueError(f"cannot find Groq model pricing: {model}")
     published = [money(value) for value in section.groups()]
     price = rates(source, model)
-    # Groq truncates the 20b cache rate in its table; its 50% discount is
-    # documented at https://console.groq.com/docs/prompt-caching (2026-11-24).
-    displayed_cache = price["cache_hit"].quantize(published[1], rounding=ROUND_DOWN)
-    if published != [price["cache_miss"], displayed_cache, price["output"]] or price["cache_hit"] * 2 != price["cache_miss"]:
+    # Groq rounds the exact cached rate for display, in either direction
+    # (0.0375 -> 0.037, 0.165 -> 0.17); its 50% discount is documented at
+    # https://console.groq.com/docs/prompt-caching (2026-12-03).
+    half_unit = Decimal(1).scaleb(published[1].as_tuple().exponent) / 2
+    if (
+        [published[0], published[2]] != [price["cache_miss"], price["output"]]
+        or abs(price["cache_hit"] - published[1]) > half_unit
+        or price["cache_hit"] * 2 != price["cache_miss"]
+    ):
         raise ValueError(f"Groq pricing changed for {model}: {published!r}")
 
 
@@ -122,7 +127,7 @@ def main():
     check_deepseek(source)
     check_groq(source, "openai/gpt-oss-120b")
     check_groq(source, "openai/gpt-oss-20b")
-    # Fetched 2026-11-24: https://console.groq.com/docs/prompt-caching
+    # Fetched 2026-12-03: https://console.groq.com/docs/prompt-caching
     cache_page = fetch("https://console.groq.com/docs/prompt-caching")
     if "50% discount for cached input tokens" not in " ".join(" ".join(cache_page.text).split()):
         raise ValueError("Groq prompt-cache discount changed")

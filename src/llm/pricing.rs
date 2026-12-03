@@ -104,25 +104,27 @@ fn builtin_pricing_at(model: &str, at: SystemTime) -> Option<Pricing> {
             },
             true,
         ),
-        // USD/M tokens; fetched 2026-11-24:
+        // USD/M tokens; fetched 2026-12-03:
         // https://console.groq.com/docs/model/openai/gpt-oss-120b
+        // Groq rounds the cached rate for display ($0.17); it documents a 50%
+        // cache discount: https://console.groq.com/docs/prompt-caching
+        // (fetched 2026-12-03).
         "openai/gpt-oss-120b" => (
             Pricing {
-                cache_hit: 75_000,
-                cache_miss: 150_000,
-                output: 600_000,
+                cache_hit: 165_000,
+                cache_miss: 330_000,
+                output: 710_000,
             },
             false,
         ),
-        // USD/M tokens; fetched 2026-11-24:
+        // USD/M tokens; fetched 2026-12-03:
         // https://console.groq.com/docs/model/openai/gpt-oss-20b
-        // The displayed $0.037 is rounded; Groq documents a 50% cache discount:
-        // https://console.groq.com/docs/prompt-caching (fetched 2026-11-24).
+        // The displayed cached $0.09 is rounded from the 50% discount above.
         "openai/gpt-oss-20b" => (
             Pricing {
-                cache_hit: 37_500,
-                cache_miss: 75_000,
-                output: 300_000,
+                cache_hit: 85_000,
+                cache_miss: 170_000,
+                output: 360_000,
             },
             false,
         ),
@@ -420,16 +422,16 @@ mod tests {
             ..uncached
         };
 
-        // 1M in at $0.15/M + 1M out at $0.60/M = $0.75.
+        // 1M in at $0.33/M + 1M out at $0.71/M = $1.04.
         assert_eq!(
             model_cost_micros("openai/gpt-oss-120b", &uncached)?,
-            Some(750_000)
+            Some(1_040_000)
         );
-        // Half the input cached at $0.075/M: 0.5 * 0.15 + 0.5 * 0.075 + 0.60
-        // = $0.7125.
+        // Half the input cached at $0.165/M: 0.5 * 0.33 + 0.5 * 0.165 + 0.71
+        // = $0.9575.
         assert_eq!(
             model_cost_micros("openai/gpt-oss-120b", &half_cached)?,
-            Some(712_500)
+            Some(957_500)
         );
         Ok(())
     }
@@ -445,10 +447,10 @@ mod tests {
             cached_read_tokens: None,
             cached_write_tokens: None,
         };
-        // 1M in at $0.075/M + 1M out at $0.30/M = $0.375.
+        // 1M in at $0.17/M + 1M out at $0.36/M = $0.53.
         assert_eq!(
             model_cost_micros("openai/gpt-oss-20b", &usage)?,
-            Some(375_000)
+            Some(530_000)
         );
         assert!(
             model_cost_micros("openai/gpt-oss-20b", &usage)?
