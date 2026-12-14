@@ -11,8 +11,10 @@ sessions do not inherit the most recently created session's log destination.
 Unscoped wire records remain in the connection log after sessions are created.
 
 On Linux, the proxy watches its parent's death and adopts orphaned Agent
-descendants. Client exit, proxy SIGTERM/SIGINT, or Agent exit terminates and reaps
-the remaining tree, including descendants that create their own Unix sessions.
+descendants. During a live session it reaps adopted processes as they exit
+and leaves running descendants alone. Client exit, proxy SIGTERM/SIGINT,
+or Agent exit terminates and reaps the remaining tree, including descendants
+that create their own Unix sessions.
 Client stdin EOF allows one second for graceful Agent exit before forced cleanup;
 output draining is also bounded. This requires readable `/proc/self/task`.
 It does not protect against SIGKILL of the proxy itself or provide hostile-process

@@ -4,7 +4,7 @@
 //! contained tool descendants with independent process groups and sessions.
 //! This fixture models that topology, not any assumed ACP frame sequence.
 
-use std::io;
+use std::io::{self, Write};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -81,6 +81,14 @@ impl Tree {
 
 impl Drop for Tree {
     fn drop(&mut self) {
+        // A directly held proxy can still reap its Agent and any remaining
+        // sleepers on EOF, including when a live-session assertion failed.
+        if self.client.stdin.take().is_some()
+            && wait_until(|| self.client.try_wait().is_ok_and(|status| status.is_some()))
+            && self.pids().iter().all(|(_, pid)| !alive(*pid))
+        {
+            return;
+        }
         // Failure cleanup targets only PIDs recorded by this fixture; never
         // discover or kill another editor's Sessions by name or process group.
         for (_, pid) in self.pids().into_iter().rev() {
@@ -178,6 +186,71 @@ fn wrapped_agent_exit_reaps_descendants_that_hold_its_output_open() -> io::Resul
     let tree = Tree::start()?;
     signal(tree.pid("agent"), "KILL")?;
     tree.assert_descendants_gone();
+    Ok(())
+}
+
+#[test]
+fn live_proxy_reaps_adopted_exits_and_preserves_agent_status() -> io::Result<()> {
+    let root = TempRoot::new("live-reap");
+    std::fs::create_dir_all(root.path())?;
+    // The Agent waits for an intermediate shell, then stays on stdin. Its
+    // two sleeping grandchildren become direct children of the subreaper.
+    let client = Command::new(proxy_binary())
+        .arg("--log-root")
+        .arg(root.path().join("logs"))
+        .args([
+            "--",
+            "/bin/sh",
+            "-c",
+            r#"
+            /bin/sh -c '
+                sleep 120 & echo first $!
+                sleep 120 & echo second $!
+            ' > "$1"
+            read -r line && [ "$line" = done ] || exit 38
+            exit 37
+        "#,
+            "agent",
+        ])
+        .arg(root.path().join("pids"))
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let mut tree = Tree { root, client };
+    let parent = format!("PPid:\t{}", tree.client.id());
+    assert!(
+        wait_until(|| {
+            let pids = tree.pids();
+            pids.len() == 2
+                && pids.iter().all(|(_, pid)| {
+                    std::fs::read_to_string(format!("/proc/{pid}/status"))
+                        .is_ok_and(|status| status.lines().any(|line| line == parent))
+                })
+        }),
+        "both sleepers must be adopted before the first exit"
+    );
+
+    for role in ["first", "second"] {
+        let pid = tree.pid(role);
+        assert!(alive(pid), "a running adopted child was terminated");
+        signal(pid, "TERM")?;
+        // Unlike alive(), this must also reject an exited but unreaped PID.
+        assert!(
+            wait_until(|| matches!(std::fs::exists(format!("/proc/{pid}")), Ok(false))),
+            "adopted {role} PID {pid} was not reaped during the Session"
+        );
+        assert!(tree.client.try_wait()?.is_none());
+    }
+    // Keep stdin open so the Agent's exit races the active SIGCHLD handler.
+    tree.client
+        .stdin
+        .as_mut()
+        .ok_or_else(|| io::Error::other("missing proxy stdin"))?
+        .write_all(b"done\n")?;
+    assert!(wait_until(|| tree
+        .client
+        .try_wait()
+        .is_ok_and(|s| s.is_some())));
+    assert_eq!(tree.client.wait()?.code(), Some(37));
     Ok(())
 }
 
