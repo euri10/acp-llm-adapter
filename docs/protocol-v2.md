@@ -1,9 +1,8 @@
 # ACP v2 support
 
-An implementation of the [ACP v2 draft](https://agentclientprotocol.com/protocol/v2/overview)
+An implementation of the [ACP v2 preview](https://agentclientprotocol.com/protocol/v2/overview)
 alongside ACP v1, extending the original `daa-acp-v2-37zc` probe. Promotion is
-tracked as `daa-jn8o`. The protocol and the SDK's `unstable_protocol_v2` surface
-are still drafts; editor adoption does not imply protocol stability.
+tracked as `daa-jn8o`. The protocol and SDK surface remain experimental.
 
 ## Status: experimental, enabled by default alongside v1
 
@@ -44,6 +43,10 @@ On 2026-11-24, `Cargo.lock` resolves SDK 5.4.0 and schema 1.19.0;
 `Cargo.toml` still enables v2 through the SDK's `unstable_protocol_v2`
 feature. The earlier editor and protocol-status observations remain dated
 evidence, not a new editor or protocol-stability check.
+
+On 2026-12-14, ACP lists v1 as Latest and v2 as Preview. SDK 5.7.0 and
+schema 1.23.1 still require `unstable_protocol_v2`. Both the default
+dual-protocol build and the explicit v1-only build passed negotiation tests.
 
 Real-editor QA (`daa-ltct`) completed on 2026-11-06. Zed 1.27.0-pre includes
 the v2 client, but its
