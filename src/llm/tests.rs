@@ -1,4 +1,5 @@
 #![allow(clippy::indexing_slicing)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt;
@@ -781,6 +782,45 @@ async fn retries_stream_on_connection_drop_before_events() -> Result<(), ChatErr
         .map_err(|e| ChatError::InvalidResponse(e.to_string()))?
         .map_err(ChatError::InvalidResponse)?;
 
+    Ok(())
+}
+
+#[test_log::test(tokio::test)]
+async fn long_connections_cannot_reset_the_completion_retry_budget()
+-> Result<(), Box<dyn std::error::Error>> {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&attempts);
+    let app = axum::Router::new().route(
+        "/",
+        axum::routing::get(move || {
+            let attempt = count.fetch_add(1, Ordering::SeqCst);
+            async move {
+                let body = if attempt < 4 { "" } else { "data: [DONE]\n\n" };
+                (
+                    [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                    body,
+                )
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let mut server = tokio::task::JoinSet::new();
+    server.spawn(async move { axum::serve(listener, app).await });
+    // Force the SSE library to count every open connection as successful.
+    let policy = sse_reqwest_client::SseRetryConfig::new()
+        .with_successful_connection_ms(0)
+        .with_min_sleep_ms(1)
+        .with_max_backoff_ms(1);
+    let source = reqwest::Client::new()
+        .get(url)
+        .into_event_source_builder()
+        .retry_config(policy)
+        .build();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    run_stream_attempt(source, &tx, &CancellationToken::new()).await;
+    assert_eq!(attempts.load(Ordering::SeqCst), 4);
+    assert!(matches!(rx.try_recv(), Ok(Err(ChatError::Transport(_)))));
     Ok(())
 }
 
