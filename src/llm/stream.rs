@@ -6,6 +6,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::{ChatError, FinishReason, StreamEvent, ToolCallDelta, UsageData};
 
+pub(super) const MAX_STREAM_RETRIES: u32 = 3;
+
 /// Forward an SSE completion into `tx`, recovering only before any event.
 ///
 /// Returns when the stream completes, the cancellation token fires, or a
@@ -18,6 +20,7 @@ pub(super) async fn run_stream_attempt(
 ) {
     let mut saw_finish = false;
     let mut emitted_event = false;
+    let mut retries = 0;
 
     loop {
         let event = tokio::select! {
@@ -68,10 +71,13 @@ pub(super) async fn run_stream_attempt(
                     // providers may close without a separate [DONE] marker.
                     return;
                 }
-                if emitted_event {
+                // SSE can reset its consecutive failure count after a long
+                // connection. Bound total replays before polling it again.
+                if emitted_event || retries >= MAX_STREAM_RETRIES {
                     let _ = tx.send(Err(ChatError::Transport(Box::new(error))));
                     return;
                 }
+                retries += 1;
                 tracing::warn!(error = ?error, "SSE stream dropped before output; reconnecting");
             }
             Ok(SseEvent::Discarded(error)) => {

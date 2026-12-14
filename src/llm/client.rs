@@ -8,7 +8,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use super::stream::run_stream_attempt;
+use super::stream::{MAX_STREAM_RETRIES, run_stream_attempt};
 use super::types::{ChatRequest, WireMessage, WireToolDefinition};
 use super::{ChatConfig, ChatError, ModelCatalog, StreamEvent};
 
@@ -238,13 +238,12 @@ impl LlmClient for ChatClient {
             .pool_max_idle_per_host(0)
             .build()?;
         let retry_config = if retries_allowed {
-            SseRetryConfig {
-                max_retries: 3,
-                min_sleep_ms: 100,
-                max_backoff_ms: 400,
-                jitter: false,
-                ..SseRetryConfig::new()
-            }
+            SseRetryConfig::new()
+                .with_max_retries(MAX_STREAM_RETRIES)
+                .with_min_sleep_ms(100)
+                .with_max_backoff_ms(400)
+                .with_jitter(false)
+                .with_successful_connection_ms(u32::MAX)
         } else {
             SseRetryConfig::disabled()
         };
@@ -265,8 +264,6 @@ impl LlmClient for ChatClient {
                 .into_event_source_builder()
                 .retry_config(retry_config)
                 .initial_reconnection_time(Duration::from_millis(100))
-                // A long connection without output must not reset the budget.
-                .successful_connection_threshold(Duration::MAX)
                 .build();
 
             tracing::debug!(

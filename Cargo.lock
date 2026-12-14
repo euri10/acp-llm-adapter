@@ -2405,9 +2405,9 @@ dependencies = [
 
 [[package]]
 name = "sse-core"
-version = "0.2.3"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28f4c044039e70ba5724b7e9dacf9fb610394773d15df2bb629170ca30391c88"
+checksum = "20492d5ae99a24a386be5479f9c3ddc20bbc54c6b0a25cc957a197f2d45cbbfe"
 dependencies = [
  "bytes",
  "fastrand",
@@ -2419,9 +2419,9 @@ dependencies = [
 
 [[package]]
 name = "sse-reqwest-client"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e925cdfa492d29fc607224c0424d54c577a0d63b300d6de67ac0fd55a291a01a"
+checksum = "ca8023c86a9cc136171d2d0b6e6aaec4ecccd26a7d641d71a7ae6015cae57ce1"
 dependencies = [
  "bytes",
  "futures-core",
