@@ -8,6 +8,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.4](https://github.com/euri10/acp-llm-adapter/compare/v0.10.3...v0.10.4) - 2026-12-14
+
+### Fixed
+
+- *(deps)* replace yanked Serde packages with 1.0.230
+- *(deps)* preserve the completion retry limit with SSE 0.5
+- *(proxy)* reap exited descendants during live Linux sessions
+
+### Other
+
+- Merge pull request #127 from euri10/fix/serde-lock-1.0.230
+- Merge pull request #119 from euri10/dependabot/cargo/sse-reqwest-client-0.5.0
+- Merge pull request #121 from euri10/dependabot/cargo/rmcp-3.12.1
+- Merge remote-tracking branch 'origin/main' into fix/sse-retry-0.5
+- Merge branch 'main' into dependabot/cargo/agent-client-protocol-5.7.0
+- Merge branch 'main' into dependabot/cargo/rmcp-3.12.1
+- Merge pull request #120 from euri10/dependabot/cargo/http-1.6.0
+- *(deps)* bump agent-client-protocol from 5.6.1 to 5.7.0
+- *(deps)* bump serde_json from 1.0.154 to 1.0.157
+- *(deps)* bump rmcp from 3.12.0 to 3.12.1
+- *(deps)* bump http from 1.5.0 to 1.6.0
+- *(deps)* bump sse-reqwest-client from 0.4.0 to 0.5.0
+
 ## [0.10.3](https://github.com/euri10/acp-llm-adapter/compare/v0.10.2...v0.10.3) - 2026-12-03
 
 ### Fixed
