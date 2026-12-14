@@ -13,7 +13,7 @@ Alpine/musl, ARM, macOS and Windows binaries are not supplied or verified.
 You need `curl`, `sha256sum` and `tar` for installation. Run in a shell:
 
 ```sh
-version=0.10.3
+version=0.10.4
 archive="acp-llm-adapter-v$version-x86_64-unknown-linux-gnu.tar.gz"
 release_url="https://github.com/euri10/acp-llm-adapter/releases/download/v$version"
 download_dir=$(mktemp -d)
@@ -62,9 +62,13 @@ cargo install --locked acp-llm-adapter
 acp-llm-adapter --version
 ```
 
+Cargo installs both the main agent and the [`acp-proxy` debugging tool](logging.md).
+The downloadable archive contains only the main agent. After a Cargo upgrade,
+start a new session to use the updated proxy. Existing sessions keep running
+their original proxy until they close.
+
 For development in a source checkout, `cargo build --locked --bin acp-llm-adapter`
-places the executable in `target/debug/`. The downloadable archive contains
-the main agent only; use Cargo if you also need the `acp-proxy` debugging tool.
+places the executable in `target/debug/`.
 
 ## Release verification and maintenance
 
