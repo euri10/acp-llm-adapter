@@ -12,6 +12,8 @@ pub(super) struct Lifetime {
     interrupt: tokio::signal::unix::Signal,
     #[cfg(unix)]
     terminate: tokio::signal::unix::Signal,
+    #[cfg(target_os = "linux")]
+    child_exit: tokio::signal::unix::Signal,
 }
 
 impl Lifetime {
@@ -21,6 +23,8 @@ impl Lifetime {
             // Register before arming parent death or starting any children.
             interrupt: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?,
             terminate: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?,
+            #[cfg(target_os = "linux")]
+            child_exit: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child())?,
         };
         #[cfg(not(unix))]
         let lifetime = Self {};
@@ -47,9 +51,25 @@ impl Lifetime {
         child: &mut Child,
         upstream: &mut JoinHandle<io::Result<()>>,
     ) -> io::Result<ExitStatus> {
+        #[cfg(unix)]
+        let shutdown = async {
+            tokio::select! {
+                _ = self.interrupt.recv() => {},
+                _ = self.terminate.recv() => {},
+            }
+        };
+        #[cfg(not(unix))]
+        let shutdown = std::future::pending::<()>();
+
+        #[cfg(target_os = "linux")]
+        let reap = reap_adopted(&mut self.child_exit, child.id());
+        #[cfg(not(target_os = "linux"))]
+        let reap = std::future::pending::<io::Result<()>>();
+
         tokio::select! {
             status = child.wait() => return status,
-            () = self.shutdown() => {},
+            () = shutdown => {},
+            result = reap => result?,
             result = upstream => {
                 result.map_err(io::Error::other)??;
                 // Preserve graceful EOF and the Agent's exit status, but do
@@ -61,16 +81,6 @@ impl Lifetime {
         }
         child.kill().await?;
         child.wait().await
-    }
-
-    async fn shutdown(&mut self) {
-        #[cfg(unix)]
-        tokio::select! {
-            _ = self.interrupt.recv() => {},
-            _ = self.terminate.recv() => {},
-        }
-        #[cfg(not(unix))]
-        std::future::pending::<()>().await;
     }
 
     pub(super) async fn reclaim(&self) -> io::Result<()> {
@@ -105,6 +115,36 @@ impl Lifetime {
         #[cfg(not(target_os = "linux"))]
         Ok(())
     }
+}
+
+#[cfg(target_os = "linux")]
+async fn reap_adopted(
+    exits: &mut tokio::signal::unix::Signal,
+    agent: Option<u32>,
+) -> io::Result<()> {
+    use rustix::io::Errno;
+    use rustix::process::{WaitOptions, waitpid};
+
+    let agent = agent.ok_or_else(|| io::Error::other("missing Agent PID"))?;
+    while exits.recv().await.is_some() {
+        // SIGCHLD can cover multiple exits. Only the scan may outlive this
+        // future: a background wait could race shutdown's lookup and kill.
+        let children = tokio::task::spawn_blocking(adopted_children)
+            .await
+            .map_err(io::Error::other)??;
+        for pid in children {
+            // Tokio alone must collect the Agent's status, even if it exited
+            // during the scan. Live adopted children keep running.
+            if pid.as_raw_pid().cast_unsigned() == agent {
+                continue;
+            }
+            match rustix::io::retry_on_intr(|| waitpid(Some(pid), WaitOptions::NOHANG)) {
+                Ok(_) | Err(Errno::CHILD) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    Err(io::Error::other("proxy child signal stream closed"))
 }
 
 #[cfg(target_os = "linux")]
