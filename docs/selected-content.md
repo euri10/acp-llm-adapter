@@ -48,3 +48,34 @@ fixtures. `cargo test --test serve_stream_retries` also checks that ordinary
 Sessions retain at most three retries before any completion event, never append
 a replayed generation, and release pending responses on cancellation or drop.
 The complete adapter gates remain required.
+
+## Local bulk reads from a main Session
+
+The maintained v1 adapter advertises version 1 under
+`agentCapabilities._meta["io.github.euri10.louiselm.bulkRead"]`. An editor
+opts in separately on each `session/prompt` using the same metadata key.
+
+```json
+{"version":1,"turnId":"parent-admission","paths":["/project/src/state.rs"],"minBytes":4096}
+```
+
+The editor selects 1–64 exact absolute source paths (512 bytes each), a
+positive minimum byte count up to 131072 and the parent turn ID (256 bytes).
+Only include sources approved for disclosure. Exclude every required instruction
+and reference. The adapter adds an optional `question` to `read_file` for that
+prompt. A successful local read must match an approved canonical path without
+aliasing, have a nonblank question of at most 4096 bytes, and omit both
+`line` and `limit`. AGENTS.md, CLAUDE.md, GEMINI.md and SKILL.md stay direct.
+The adapter declines delegation at the 200-line boundary, on character
+truncation, above 128 KiB, and for editor-backed reads, shell and MCP tools.
+
+Before appending the result to history, the adapter requests
+`_louiselm/bulkRead` with `sessionId`, `turnId`, resolved `path`, `question`
+and complete line-normalized `content`. The editor checks authority and
+qualification, runs the confined helper and returns either a bounded
+`answer` and nonempty `references` (inclusive 1-based `first` and `last`),
+or a direct-read `reason`. The adapter supplies the path itself. A bad reply,
+bridge error or 31-second transport timeout keeps the authorized read.
+The extra second allows the editor to settle its 30-second job. Cancellation
+ends the wait. Ordinary main history still persists the Model's tool arguments
+and the actual result it consumed. Keep questions free of private context.

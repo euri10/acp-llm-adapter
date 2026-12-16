@@ -34,6 +34,7 @@ use crate::{
     session_notification, tool_raw_input, validate_session_model,
 };
 
+mod bulk_read;
 pub(crate) mod requesters;
 pub(crate) use requesters::*;
 pub(crate) mod session_options;
@@ -917,7 +918,7 @@ pub(crate) async fn handle_prompt_request(
             .selected_content_limits(&request.session_id.0)?
             .is_some(),
     )?;
-    let executor = EditorTools(connection);
+    let executor = EditorTools(connection, bulk_read::Policy::parse(request.meta.as_ref())?);
     let result = crate::turn::handle_prompt_request(
         store,
         llm_client,
@@ -950,10 +951,13 @@ pub(crate) fn build_initialize_response(_protocol_version: ProtocolVersion) -> I
                         .close(SessionCloseCapabilities::new()),
                 )
                 .auth(AgentAuthCapabilities::new().logout(LogoutCapabilities::new()))
-                .meta(serde_json::Map::from_iter([(
-                    crate::selected_content::META_KEY.to_string(),
-                    serde_json::json!({"version":1}),
-                )])),
+                .meta(serde_json::Map::from_iter([
+                    (bulk_read::KEY.to_string(), serde_json::json!({"version":1})),
+                    (
+                        crate::selected_content::META_KEY.to_string(),
+                        serde_json::json!({"version":1}),
+                    ),
+                ])),
         )
         .agent_info(Implementation::new(ADAPTER_NAME, ADAPTER_VERSION))
 }

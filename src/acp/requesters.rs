@@ -19,6 +19,12 @@ use tokio::sync::oneshot;
 type AcpRequestFuture<'a, T> = BoxFuture<'a, Result<T, agent_client_protocol::Error>>;
 
 pub(crate) trait ReadTextFileRequester: Send + Sync {
+    fn bulk_read(
+        &self,
+        _read: super::bulk_read::Read,
+    ) -> AcpRequestFuture<'_, super::bulk_read::Reply> {
+        Box::pin(async { Err(agent_client_protocol::Error::method_not_found()) })
+    }
     fn read_text_file(
         &self,
         request: ReadTextFileRequest,
@@ -271,6 +277,12 @@ impl ReadTextFileRequester for agent_client_protocol::v1::ConnectionTo<Agent> {
 }
 
 impl ReadTextFileRequester for agent_client_protocol::v1::ConnectionTo<Client> {
+    fn bulk_read(
+        &self,
+        read: super::bulk_read::Read,
+    ) -> AcpRequestFuture<'_, super::bulk_read::Reply> {
+        Box::pin(self.send_request(read).block_task())
+    }
     fn read_text_file(
         &self,
         request: ReadTextFileRequest,
@@ -460,9 +472,15 @@ fn permission_options() -> Vec<PermissionOption> {
 }
 
 /// Bind the editor connection to the registry's domain executor seam.
-pub(crate) struct EditorTools<'a>(pub(crate) Option<&'a dyn ToolCallRequester>);
+pub(crate) struct EditorTools<'a>(
+    pub(crate) Option<&'a dyn ToolCallRequester>,
+    pub(crate) Option<super::bulk_read::Policy>,
+);
 
 impl crate::tools::ToolExecutor for EditorTools<'_> {
+    fn bulk_reader(&self) -> bool {
+        self.1.is_some() && self.0.is_some()
+    }
     fn execute<'a>(
         &'a self,
         call: &'a ChatToolCall,
@@ -470,7 +488,21 @@ impl crate::tools::ToolExecutor for EditorTools<'_> {
         store: &'a SessionStore,
         cancellation: CancellationToken,
     ) -> BoxFuture<'a, crate::tools::ToolExecution> {
-        crate::tools::execution::execute_tools(call, context, store, self.0, cancellation)
+        Box::pin(async move {
+            let mut result = crate::tools::execution::execute_tools(
+                call,
+                context,
+                store,
+                self.0,
+                cancellation.clone(),
+            )
+            .await;
+            if let (Some(peer), Some(policy)) = (self.0, &self.1) {
+                super::bulk_read::apply(policy, peer, call, context, &mut result, cancellation)
+                    .await;
+            }
+            result
+        })
     }
 }
 

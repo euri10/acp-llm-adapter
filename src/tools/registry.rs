@@ -11,6 +11,9 @@ use tokio_util::sync::CancellationToken;
 
 /// Executor bound to a turn's external tool services.
 pub(crate) trait ToolExecutor: Send + Sync {
+    fn bulk_reader(&self) -> bool {
+        false
+    }
     fn execute<'a>(
         &'a self,
         call: &'a ChatToolCall,

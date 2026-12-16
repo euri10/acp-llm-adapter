@@ -358,7 +358,7 @@ impl Serve {
             .map_err(Into::into)
     }
 
-    async fn send(&mut self, message: &Value) -> Result<(), Box<dyn Error>> {
+    pub(crate) async fn send(&mut self, message: &Value) -> Result<(), Box<dyn Error>> {
         let stdin = self.stdin.as_mut().ok_or("client already disconnected")?;
         stdin.write_all(format!("{message}\n").as_bytes()).await?;
         Ok(())

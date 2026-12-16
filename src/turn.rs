@@ -551,7 +551,7 @@ async fn run_prompt_turn(
             break;
         }
         let behavior = env.store.session_behavior(&env.request.session_id)?;
-        let tool_definitions = if selected_content {
+        let mut tool_definitions = if selected_content {
             Vec::new()
         } else {
             env.tool_registry
@@ -562,6 +562,27 @@ async fn run_prompt_turn(
                 })
                 .collect::<Vec<_>>()
         };
+        if env.executor.is_some_and(ToolExecutor::bulk_reader)
+            && let Some(read) = tool_definitions
+                .iter_mut()
+                .find(|t| t.name() == "read_file")
+        {
+            let mut schema = read.parameters().clone();
+            if let Some(properties) = schema
+                .get_mut("properties")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                properties.insert("question".to_owned(), serde_json::json!({
+                    "type": "string",
+                    "description": concat!(
+                        "For bulk source analysis supply a focused question (max 4096 bytes, no private context). ",
+                        "An approved reader may answer with citations. Omit for required instructions or exact verification. ",
+                        "Explicit ranges are direct."
+                    )
+                }));
+            }
+            *read = ToolDefinition::new(read.name(), read.description(), schema);
+        }
         let request_messages = request_messages_for_behavior(behavior, selected_content, &messages);
         let turn = stream_model_turn(
             StreamContext {

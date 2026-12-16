@@ -32,7 +32,7 @@ use crate::{
 };
 use futures_util::future::BoxFuture;
 
-const TOOL_OUTPUT_LIMIT: usize = 200;
+pub(crate) const TOOL_OUTPUT_LIMIT: usize = 200;
 const TOOL_OUTPUT_LIMIT_U32: u32 = 200;
 const COMMAND_OUTPUT_LIMIT: usize = 20_000;
 /// Character ceiling for file-content tool results (`read_file`, `grep`).
@@ -41,7 +41,7 @@ const COMMAND_OUTPUT_LIMIT: usize = 20_000;
 /// is a safety net for pathological wide-line inputs (e.g. minified assets)
 /// whose single lines would otherwise add multi-megabyte tool results to the
 /// conversation history and eventually 400 the LLM API.
-const FILE_OUTPUT_LIMIT: usize = 65_536;
+pub(crate) const FILE_OUTPUT_LIMIT: usize = 65_536;
 
 #[derive(Debug, Deserialize)]
 struct ReadFileArguments {

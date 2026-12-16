@@ -428,7 +428,7 @@ async fn run_prompt(
     let tools = V2Tools {
         connection: connection.clone(),
     };
-    let executor = EditorTools(Some(&tools));
+    let executor = EditorTools(Some(&tools), None);
     let result = crate::turn::handle_prompt_request(
         &services.store,
         services.llm_client.as_ref(),

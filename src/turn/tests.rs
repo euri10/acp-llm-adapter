@@ -337,7 +337,7 @@ async fn handle_prompt_request(
             .selected_content_limits(&request.session_id.0)?
             .is_some(),
     )?;
-    let executor = crate::acp::EditorTools(connection);
+    let executor = crate::acp::EditorTools(connection, None);
     super::handle_prompt_request(
         store,
         client,
