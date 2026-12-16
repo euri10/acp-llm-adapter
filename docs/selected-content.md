@@ -79,3 +79,9 @@ bridge error or 31-second transport timeout keeps the authorized read.
 The extra second allows the editor to settle its 30-second job. Cancellation
 ends the wait. Ordinary main history still persists the Model's tool arguments
 and the actual result it consumed. Keep questions free of private context.
+
+After the wait the adapter repeats only the original confined local read.
+A changed result returns the current direct output with `source_changed`.
+A changed path or lost access fails with `source_unavailable`. The ACP tool
+update carries the disposition in `rawOutput.reader`. A worker never supplies
+a path to open. No fallback replays a parent turn or invokes another tool.

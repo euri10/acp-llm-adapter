@@ -799,6 +799,46 @@ async fn selected_content_rejects_lost_output_and_post_finish_accounting()
 // Exercise the actual v1 extension and inspect the next HTTP request at the Provider.
 #[tokio::test]
 async fn bulk_read_replaces_only_the_eligible_local_tool_result() -> Result<(), Box<dyn Error>> {
+    bulk_read_case(
+        json!({"answer":"Idle","references":[{"first":1,"last":1}]}),
+        None,
+        "answered",
+    )
+    .await
+}
+
+#[tokio::test]
+async fn bulk_read_falls_back_to_the_current_authorized_read() -> Result<(), Box<dyn Error>> {
+    let answer = json!({"answer":"Idle","references":[{"first":1,"last":1}]});
+    bulk_read_case(answer.clone(), Some("changed"), "source_changed").await?;
+    bulk_read_case(answer, Some("removed"), "source_unavailable").await?;
+    bulk_read_case(
+        json!({"answer":"forged","references":[{"first":1,"last":2}]}),
+        None,
+        "invalid_answer",
+    )
+    .await?;
+    for reason in [
+        "deadline",
+        "invalid_answer",
+        "worker_failed",
+        "output_limit",
+        "request_limit",
+        "allowance_missing",
+        "missing_evidence",
+        "input_limit",
+        "already_failed",
+    ] {
+        bulk_read_case(json!({"reason":reason}), None, reason).await?;
+    }
+    Ok(())
+}
+
+async fn bulk_read_case(
+    reply: Value,
+    change: Option<&str>,
+    expected: &str,
+) -> Result<(), Box<dyn Error>> {
     let dir = std::env::temp_dir().join(format!("adapter-reader-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&dir)?;
     let dir = dir.canonicalize()?;
@@ -840,39 +880,26 @@ async fn bulk_read_replaces_only_the_eligible_local_tool_result() -> Result<(), 
             &json!({"sessionId":serve.session_id(),"turnId":"parent","path":path,"question":"Which state?","content":source})
         )
     );
-    serve
-        .respond(
-            &request,
-            json!({"answer":"Idle","references":[{"first":1,"last":1}]}),
-        )
-        .await?;
+    match change {
+        Some("changed") => std::fs::write(&path, "updated")?,
+        Some("removed") => std::fs::remove_file(&path)?,
+        _ => {}
+    }
+    serve.respond(&request, reply).await?;
     assert!(matches!(
         serve
             .pump(Duration::from_secs(8), Some(90), || false)
             .await?,
         Stopped::Response(_)
     ));
-    let first = rx.try_recv()?;
-    assert!(first.to_string().contains("question"));
-    let next = rx.try_recv()?;
-    assert!(!next.to_string().contains("HOSTILE"));
-    let direct = "direct".repeat(900);
-    let tools: Vec<_> = next
-        .get("messages")
-        .and_then(Value::as_array)
-        .ok_or("no messages")?
-        .iter()
-        .filter(|m| m.get("role") == Some(&json!("tool")))
-        .filter_map(|m| m.get("content")?.as_str())
-        .collect();
-    let [answer, target, no_intent, mandatory] = tools.as_slice() else {
-        return Err("missing tool results".into());
-    };
-    assert!(answer.contains("Idle") && answer.contains("input.rs") && !answer.contains("HOSTILE"));
-    assert_eq!(
-        (*target, *no_intent, *mandatory),
-        (direct.as_str(), direct.as_str(), "mandatory")
-    );
+    verify_results(
+        &serve,
+        &rx.try_recv()?,
+        &rx.try_recv()?,
+        expected,
+        &source,
+        change.is_some(),
+    )?;
     serve.disconnect();
     assert!(serve.wait(Duration::from_secs(5)).await?.success());
     server.shutdown().await;
@@ -930,4 +957,49 @@ fn reading_provider(tx: tokio::sync::mpsc::UnboundedSender<Value>) -> Router {
                 }
             }),
         )
+}
+
+fn verify_results(
+    serve: &Serve,
+    first: &Value,
+    next: &Value,
+    expected: &str,
+    source: &str,
+    changed: bool,
+) -> Result<(), Box<dyn Error>> {
+    assert!(first.to_string().contains("question"));
+
+    assert!(
+        serve.updates("tool_call_update").iter().any(|update| update
+            .pointer("/rawOutput/reader")
+            .and_then(Value::as_str)
+            == Some(expected)),
+        "missing {expected}"
+    );
+    if changed || expected == "answered" {
+        assert!(!next.to_string().contains("HOSTILE"));
+    }
+    let direct = "direct".repeat(900);
+    let tools: Vec<_> = next
+        .get("messages")
+        .and_then(Value::as_array)
+        .ok_or("no messages")?
+        .iter()
+        .filter(|m| m.get("role") == Some(&json!("tool")))
+        .filter_map(|m| m.get("content")?.as_str())
+        .collect();
+    let [answer, target, no_intent, mandatory] = tools.as_slice() else {
+        return Err("missing tool results".into());
+    };
+    match expected {
+        "answered" => assert!(answer.contains("Idle") && answer.contains("input.rs")),
+        "source_changed" => assert_eq!(*answer, "updated"),
+        "source_unavailable" => assert!(answer.contains("unavailable")),
+        _ => assert_eq!(*answer, source),
+    }
+    assert_eq!(
+        (*target, *no_intent, *mandatory),
+        (direct.as_str(), direct.as_str(), "mandatory")
+    );
+    Ok(())
 }

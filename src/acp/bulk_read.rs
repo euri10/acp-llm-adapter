@@ -148,6 +148,23 @@ pub(super) async fn apply(
         () = cancel.cancelled() => return,
         reply = tokio::time::timeout(Duration::from_secs(31), peer.bulk_read(read)) => reply,
     };
+    // A worker can take seconds. Re-open only the original local read via
+    // normal access checks, never a path from an answer or a mutating tool.
+    let current = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return,
+        current = crate::tools::execution::read_file_tool_execution(call, context, None) => current,
+    };
+    if !current.success || current.raw_output != result.raw_output {
+        *result = ToolExecution::failed("original read unavailable after delegation");
+        mark(result, "source_unavailable".into());
+        return;
+    }
+    if current.content != result.content {
+        *result = current;
+        mark(result, "source_changed".into());
+        return;
+    }
     let lines = result.content.split('\n').count();
     let reason = match reply {
         Ok(Ok(Reply::Answer { answer, references }))
@@ -175,6 +192,10 @@ pub(super) async fn apply(
         Ok(Err(_)) => "bridge_failed".to_owned(),
         Ok(Ok(_)) => "invalid_answer".to_owned(),
     };
+    mark(result, reason);
+}
+
+fn mark(result: &mut ToolExecution, reason: String) {
     if let Some(output) = result.raw_output.as_object_mut() {
         output.insert("reader".to_owned(), Value::String(reason));
     }
