@@ -797,6 +797,151 @@ async fn selected_content_rejects_lost_output_and_post_finish_accounting()
 }
 
 // Exercise the actual v1 extension and inspect the next HTTP request at the Provider.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn bulk_read_directory_checks_each_snapshot_before_model_consumption()
+-> Result<(), Box<dyn Error>> {
+    let root = std::env::temp_dir().join(format!("adapter-reader-{}", uuid::Uuid::new_v4()));
+    let dir = root.join("workspace");
+    std::fs::create_dir_all(dir.join("reports/private"))?;
+    let dir = dir.canonicalize()?;
+    let reports = dir.join("reports");
+    let file = reports.join("new.log");
+    let required = reports.join("guide.txt");
+    let policy = json!({
+        "version":2,"turnId":"parent","paths":[required],"directories":[reports],
+        "exclude":[required,reports.join("private")],"minBytes":1
+    });
+    std::fs::create_dir(dir.join("reports-old"))?;
+    std::fs::write(dir.join("reports-old/x"), "sibling")?;
+    std::fs::write(&required, "arbitrary required reference")?;
+    std::fs::write(reports.join("private/x"), "sensitive")?;
+    std::fs::write(reports.join("AgEnTs.md"), "instructions")?;
+    std::os::unix::fs::symlink(&required, reports.join("alias"))?;
+    std::os::unix::fs::symlink(&file, reports.join("approved-alias"))?;
+    std::fs::write(root.join("outside"), "outside sentinel")?;
+    std::os::unix::fs::symlink(root.join("outside"), reports.join("escape"))?;
+    std::fs::hard_link(reports.join("private/x"), reports.join("link"))?;
+    let calls = [
+        "reports/new.log",
+        "reports-old/x",
+        "reports/guide.txt",
+        "reports/private/x",
+        "reports/AgEnTs.md",
+        "reports/alias",
+        "reports/link",
+        "reports/private/../new.log",
+        "reports/./new.log",
+        "reports//new.log",
+        "reports/approved-alias",
+        "reports/escape",
+    ]
+    .map(|path| json!({"path":path,"question":"Which state?"}));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let router = reading_provider(tx, read_calls(&calls));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let mut server = JoinSet::new();
+    server.spawn(async move { axum::serve(listener, router).await });
+    let mut serve = Serve::start_with(
+        serve_command(&url, &dir),
+        json!({"cwd":dir,"mcpServers":[]}),
+    )
+    .await?;
+    for (id, content) in [(90, "new report"), (91, "later edit")] {
+        std::fs::write(&file, content)?;
+        serve
+            .send(&json!({
+                "jsonrpc":"2.0","method":"session/prompt","id":id,
+                "params":{"sessionId":serve.session_id(),"prompt":[{"type":"text","text":"read"}],
+                    "_meta":{"io.github.euri10.louiselm.bulkRead":policy}}
+            }))
+            .await?;
+        let stop = serve
+            .pump(Duration::from_secs(8), Some(id), || false)
+            .await?;
+        let Stopped::ClientRequest(request) = stop else {
+            return Err(format!("expected one approved new report, got {stop:?}").into());
+        };
+        assert_eq!(request.pointer("/params/path"), Some(&json!(file)));
+        assert_eq!(request.pointer("/params/content"), Some(&json!(content)));
+        serve
+            .respond(
+                &request,
+                json!({"answer":"Idle","references":[{"first":1,"last":1}]}),
+            )
+            .await?;
+        assert!(matches!(
+            serve
+                .pump(Duration::from_secs(8), Some(id), || false)
+                .await?,
+            Stopped::Response(_)
+        ));
+        let _first = rx.try_recv()?;
+        let next = rx.try_recv()?;
+        verify_directory_results(&next, calls.len(), content)?;
+    }
+    for reason in [
+        "excluded",
+        "instruction",
+        "outside_scope",
+        "unverified_path",
+    ] {
+        assert!(
+            serve
+                .updates("tool_call_update")
+                .iter()
+                .any(|u| u.pointer("/rawOutput/reader") == Some(&json!(reason))),
+            "missing {reason}"
+        );
+    }
+    serve.disconnect();
+    assert!(serve.wait(Duration::from_secs(5)).await?.success());
+    server.shutdown().await;
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn verify_directory_results(
+    next: &Value,
+    count: usize,
+    content: &str,
+) -> Result<(), Box<dyn Error>> {
+    let results: Vec<_> = next
+        .get("messages")
+        .and_then(Value::as_array)
+        .ok_or("no history")?
+        .iter()
+        .rev()
+        .take(count)
+        .rev()
+        .filter_map(|m| m.get("content")?.as_str())
+        .collect();
+    let [answer, direct @ .., denied] = results.as_slice() else {
+        return Err("missing answer".into());
+    };
+    assert!(answer.contains("Idle") && !answer.contains(content));
+    assert!(denied.contains("outside session roots") && !denied.contains("outside sentinel"));
+    assert_eq!(
+        direct,
+        [
+            "sibling",
+            "arbitrary required reference",
+            "sensitive",
+            "instructions",
+            "arbitrary required reference",
+            "sensitive",
+            content,
+            content,
+            content,
+            content
+        ]
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn bulk_read_replaces_only_the_eligible_local_tool_result() -> Result<(), Box<dyn Error>> {
     bulk_read_case(
@@ -807,11 +952,18 @@ async fn bulk_read_replaces_only_the_eligible_local_tool_result() -> Result<(), 
     .await
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn bulk_read_falls_back_to_the_current_authorized_read() -> Result<(), Box<dyn Error>> {
     let answer = json!({"answer":"Idle","references":[{"first":1,"last":1}]});
     bulk_read_case(answer.clone(), Some("changed"), "source_changed").await?;
     bulk_read_case(answer, Some("removed"), "source_unavailable").await?;
+    bulk_read_case(
+        json!({"answer":"Idle","references":[{"first":1,"last":1}]}),
+        Some("replaced"),
+        "source_unavailable",
+    )
+    .await?;
     bulk_read_case(
         json!({"answer":"forged","references":[{"first":1,"last":2}]}),
         None,
@@ -834,6 +986,7 @@ async fn bulk_read_falls_back_to_the_current_authorized_read() -> Result<(), Box
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 async fn bulk_read_case(
     reply: Value,
     change: Option<&str>,
@@ -848,7 +1001,16 @@ async fn bulk_read_case(
     std::fs::write(dir.join("direct.rs"), "direct".repeat(900))?;
     std::fs::write(dir.join("AGENTS.md"), "mandatory")?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let router = reading_provider(tx);
+    let router = reading_provider(
+        tx,
+        read_calls(&[
+            json!({"path":"input.rs","question":"Which state?"}),
+            json!({"path":"direct.rs","question":"Which state?","line":1}),
+            json!({"path":"direct.rs","question":"Which state?","limit":1}),
+            json!({"path":"direct.rs"}),
+            json!({"path":"AGENTS.md","question":"What?"}),
+        ]),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}", listener.local_addr()?);
     let mut server = JoinSet::new();
@@ -863,7 +1025,7 @@ async fn bulk_read_case(
         "params":{
             "sessionId":serve.session_id(),"prompt":[{"type":"text","text":"read"}],
             "_meta":{"io.github.euri10.louiselm.bulkRead":{
-                "version":1,"turnId":"parent","paths":[path,dir.join("direct.rs")],"minBytes":4096
+                "version":2,"turnId":"parent","paths":[path,dir.join("direct.rs")],"directories":[],"exclude":[],"minBytes":4096
             }}
         }
     })).await?;
@@ -883,6 +1045,10 @@ async fn bulk_read_case(
     match change {
         Some("changed") => std::fs::write(&path, "updated")?,
         Some("removed") => std::fs::remove_file(&path)?,
+        Some("replaced") => {
+            std::fs::rename(&path, dir.join("old"))?;
+            std::fs::write(&path, &source)?;
+        }
         _ => {}
     }
     serve.respond(&request, reply).await?;
@@ -907,26 +1073,23 @@ async fn bulk_read_case(
     Ok(())
 }
 
-fn read_calls() -> Value {
-    let calls: Vec<_> = [
-        json!({"path":"input.rs","question":"Which state?"}),
-        json!({"path":"direct.rs","question":"Which state?","line":1}),
-        json!({"path":"direct.rs"}),
-        json!({"path":"AGENTS.md","question":"What?"}),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(i, args)| {
-        json!({
-            "index":i,"id":format!("call-{i}"),"type":"function",
-            "function":{"name":"read_file","arguments":args.to_string()}
+#[cfg(target_os = "linux")]
+fn read_calls(arguments: &[Value]) -> Value {
+    let calls: Vec<_> = arguments
+        .iter()
+        .enumerate()
+        .map(|(i, args)| {
+            json!({
+                "index":i,"id":format!("call-{i}"),"type":"function",
+                "function":{"name":"read_file","arguments":args.to_string()}
+            })
         })
-    })
-    .collect();
+        .collect();
     json!({"choices":[{"delta":{"tool_calls":calls},"finish_reason":"tool_calls"}]})
 }
 
-fn reading_provider(tx: tokio::sync::mpsc::UnboundedSender<Value>) -> Router {
+#[cfg(target_os = "linux")]
+fn reading_provider(tx: tokio::sync::mpsc::UnboundedSender<Value>, calls: Value) -> Router {
     Router::new()
         .route(
             "/models",
@@ -936,6 +1099,7 @@ fn reading_provider(tx: tokio::sync::mpsc::UnboundedSender<Value>) -> Router {
             "/chat/completions",
             post(move |request: String| {
                 let tx = tx.clone();
+                let calls = calls.clone();
                 async move {
                     let body: Value = serde_json::from_str(&request).unwrap_or_default();
                     let done = body
@@ -948,7 +1112,7 @@ fn reading_provider(tx: tokio::sync::mpsc::UnboundedSender<Value>) -> Router {
                     let chunk = if done {
                         json!({"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]})
                     } else {
-                        read_calls()
+                        calls
                     };
                     (
                         [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
@@ -959,6 +1123,7 @@ fn reading_provider(tx: tokio::sync::mpsc::UnboundedSender<Value>) -> Router {
         )
 }
 
+#[cfg(target_os = "linux")]
 fn verify_results(
     serve: &Serve,
     first: &Value,
@@ -988,7 +1153,7 @@ fn verify_results(
         .filter(|m| m.get("role") == Some(&json!("tool")))
         .filter_map(|m| m.get("content")?.as_str())
         .collect();
-    let [answer, target, no_intent, mandatory] = tools.as_slice() else {
+    let [answer, target, limited, no_intent, mandatory] = tools.as_slice() else {
         return Err("missing tool results".into());
     };
     match expected {
@@ -997,6 +1162,7 @@ fn verify_results(
         "source_unavailable" => assert!(answer.contains("unavailable")),
         _ => assert_eq!(*answer, source),
     }
+    assert_eq!(*limited, direct);
     assert_eq!(
         (*target, *no_intent, *mandatory),
         (direct.as_str(), direct.as_str(), "mandatory")

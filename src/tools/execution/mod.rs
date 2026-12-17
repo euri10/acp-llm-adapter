@@ -372,10 +372,20 @@ pub(crate) async fn exit_plan_mode_tool_execution(
     }
 }
 
-pub(crate) async fn read_file_tool_execution(
+#[cfg(test)]
+async fn read_file_tool_execution(
     call: &ChatToolCall,
     context: &ToolContext,
     connection: Option<&dyn ReadTextFileRequester>,
+) -> ToolExecution {
+    read_file_with_identity(call, context, connection, None).await
+}
+
+pub(crate) async fn read_file_with_identity(
+    call: &ChatToolCall,
+    context: &ToolContext,
+    connection: Option<&dyn ReadTextFileRequester>,
+    identity: Option<&mut Option<ReadIdentity>>,
 ) -> ToolExecution {
     let parsed_arguments = match serde_json::from_str::<ReadFileArguments>(call.arguments()) {
         Ok(arguments) => arguments,
@@ -423,7 +433,7 @@ pub(crate) async fn read_file_tool_execution(
             None => Err("read_file needs a client connection for fs/read_text_file".to_owned()),
         }
     } else {
-        read_file_from_local(&resolved_path, start_line, limit).await
+        read_file_from_local(&resolved_path, start_line, limit, identity).await
     };
 
     match file_result {
@@ -1419,17 +1429,56 @@ fn line_number_for_offset(text: &str, offset: usize) -> u32 {
     u32::try_from(line).unwrap_or(u32::MAX)
 }
 
-pub(crate) async fn read_file_from_local(
+/// Keep the opened inode pinned across the worker wait. Never serialize this proof.
+pub(crate) struct ReadIdentity {
+    _file: std::fs::File,
+    pub(crate) key: (u64, u64),
+}
+
+#[cfg(target_os = "linux")]
+fn verified_key(file: &std::fs::File, path: &Path) -> Option<(u64, u64)> {
+    use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+    let actual = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()?;
+    let metadata = file.metadata().ok()?;
+    (metadata.is_file() && metadata.nlink() == 1 && actual.as_os_str() == path.as_os_str())
+        .then(|| (metadata.dev(), metadata.ino()))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn verified_key(_: &std::fs::File, _: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+async fn read_file_from_local(
     path: &ConfinedPath,
     line: u32,
     limit: u32,
+    identity: Option<&mut Option<ReadIdentity>>,
 ) -> Result<String, String> {
     let path = path.clone();
-    let text = blocking::unblock(move || {
-        path.read_to_string()
-            .map_err(|error| read_file_local_error(&path.path, &error))
+    let verify = identity.is_some();
+    let (text, proof) = blocking::unblock(move || {
+        if !verify {
+            return path
+                .read_to_string()
+                .map(|text| (text, None))
+                .map_err(|error| read_file_local_error(&path.path, &error));
+        }
+        let file = path
+            .open_read()
+            .map_err(|error| read_file_local_error(&path.path, &error))?;
+        let initial = verified_key(&file, &path.path);
+        let text = std::io::read_to_string(&file)
+            .map_err(|error| read_file_local_error(&path.path, &error))?;
+        let proof = initial
+            .filter(|key| Some(*key) == verified_key(&file, &path.path))
+            .map(|key| ReadIdentity { _file: file, key });
+        Ok::<_, String>((text, proof))
     })
     .await?;
+    if let Some(slot) = identity {
+        *slot = proof;
+    }
     let lines: Vec<&str> = text.lines().collect();
 
     let start_index = usize::try_from(line.saturating_sub(1))
@@ -1707,7 +1756,7 @@ impl ToolRegistry for AdapterToolRegistry {
     ) -> BoxFuture<'a, ToolExecution> {
         match executor {
             Some(executor) => executor.execute(call, context, store, cancellation_token),
-            None => execute_tools(call, context, store, None, cancellation_token),
+            None => execute_tools(call, context, store, None, cancellation_token, None),
         }
     }
 }
@@ -1723,6 +1772,7 @@ pub(crate) fn execute_tools<'a>(
     store: &'a crate::SessionStore,
     connection: Option<&'a dyn crate::ToolCallRequester>,
     cancellation_token: CancellationToken,
+    identity: Option<&'a mut Option<ReadIdentity>>,
 ) -> BoxFuture<'a, ToolExecution> {
     Box::pin(async move {
         if cancellation_token.is_cancelled() {
@@ -1736,9 +1786,10 @@ pub(crate) fn execute_tools<'a>(
                 let result = tokio::select! {
                     biased;
                     () = cancellation_token.cancelled() => return ToolExecution::failed("read_file cancelled"),
-                    result = read_file_tool_execution(
+                    result = read_file_with_identity(
                         call, context,
                         connection.map(|requester| requester as &dyn crate::ReadTextFileRequester),
+                        identity,
                     ) => result,
                 };
                 // Cancellation may become ready during the response's final poll.

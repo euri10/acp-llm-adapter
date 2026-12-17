@@ -952,7 +952,11 @@ pub(crate) fn build_initialize_response(_protocol_version: ProtocolVersion) -> I
                 )
                 .auth(AgentAuthCapabilities::new().logout(LogoutCapabilities::new()))
                 .meta(serde_json::Map::from_iter([
-                    (bulk_read::KEY.to_string(), serde_json::json!({"version":1})),
+                    #[cfg(target_os = "linux")]
+                    (
+                        bulk_read::KEY.to_string(),
+                        serde_json::json!({"version":bulk_read::VERSION}),
+                    ),
                     (
                         crate::selected_content::META_KEY.to_string(),
                         serde_json::json!({"version":1}),

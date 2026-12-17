@@ -4,12 +4,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;
 
-use crate::tools::execution::{FILE_OUTPUT_LIMIT, TOOL_OUTPUT_LIMIT};
+use crate::tools::execution::{FILE_OUTPUT_LIMIT, ReadIdentity, TOOL_OUTPUT_LIMIT};
 use crate::tools::{ToolContext, ToolExecution};
 use acp_llm_adapter::llm::ToolCall;
 use tokio_util::sync::CancellationToken;
 
 pub(super) const KEY: &str = "io.github.euri10.louiselm.bulkRead";
+pub(super) const VERSION: u8 = 2;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -17,6 +18,8 @@ pub(crate) struct Policy {
     version: u8,
     turn_id: String,
     paths: Vec<String>,
+    directories: Vec<String>,
+    exclude: Vec<String>,
     min_bytes: usize,
 }
 
@@ -29,19 +32,40 @@ impl Policy {
         };
         let policy: Self = serde_json::from_value(value.clone())
             .map_err(|_| agent_client_protocol::Error::invalid_params())?;
-        if policy.version != 1
+        let allows = policy.paths.len() + policy.directories.len();
+        if policy.version != VERSION
             || !valid(&policy.turn_id, 256)
-            || !(1..=64).contains(&policy.paths.len())
-            || policy
-                .paths
+            || !(1..=64).contains(&allows)
+            || policy.exclude.len() > 64
+            || [&policy.paths, &policy.directories, &policy.exclude]
                 .iter()
-                .any(|p| !valid(p, 512) || !std::path::Path::new(p).is_absolute())
+                .any(|paths| {
+                    let mut seen = std::collections::HashSet::new();
+                    paths.iter().any(|p| !valid_path(p) || !seen.insert(p))
+                })
             || !(1..=131_072).contains(&policy.min_bytes)
         {
             return Err(agent_client_protocol::Error::invalid_params());
         }
         Ok(Some(policy))
     }
+}
+
+fn valid_path(path: &str) -> bool {
+    path.len() <= 512
+        && path.starts_with('/')
+        && !path
+            .bytes()
+            .any(|b| b.is_ascii_control() || b"*?[]".contains(&b))
+        && path
+            .split('/')
+            .skip(1)
+            .all(|part| !matches!(part, "" | "." | ".."))
+}
+
+fn descendant(path: &str, root: &str) -> bool {
+    path.strip_prefix(root)
+        .is_some_and(|tail| tail.starts_with('/'))
 }
 
 fn valid(value: &str, limit: usize) -> bool {
@@ -91,38 +115,53 @@ impl Policy {
         call: &ToolCall,
         context: &ToolContext,
         result: &ToolExecution,
-    ) -> Option<Read> {
-        if call.name() != "read_file"
-            || !result.success
-            || result.raw_output.get("source")? != "local"
-            || result.content.len() < self.min_bytes
+    ) -> Result<Read, &'static str> {
+        if result.raw_output.get("source").and_then(Value::as_str) != Some("local") {
+            return Err("client_read");
+        }
+        let intent: Intent = serde_json::from_str(call.arguments()).map_err(|_| "ordinary_read")?;
+        if !valid(&intent.question, 4096) {
+            return Err("ordinary_read");
+        }
+        let path = result
+            .raw_output
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or("unverified_path")?;
+        if !valid_path(path) || context.cwd.join(&intent.path).to_str() != Some(path) {
+            return Err("unverified_path");
+        }
+        if matches!(
+            path.rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+                .as_str(),
+            "agents.md" | "claude.md" | "skill.md" | "gemini.md"
+        ) {
+            return Err("instruction");
+        }
+        if self
+            .exclude
+            .iter()
+            .any(|p| path == p || descendant(path, p))
+        {
+            return Err("excluded");
+        }
+        if !self.paths.iter().any(|p| p == path)
+            && !self.directories.iter().any(|p| descendant(path, p))
+        {
+            return Err("outside_scope");
+        }
+        if result.content.len() < self.min_bytes
             || result.content.len() > 131_072
             || result.content.contains(['\0', '\r'])
             || result.content.chars().count() > FILE_OUTPUT_LIMIT
             || result.content.split('\n').count() >= TOOL_OUTPUT_LIMIT
         {
-            return None;
+            return Err("read_size");
         }
-        // Any explicit range or unknown argument stays direct. Use only the resolved
-        // path from the successful built-in read, never a path from the reply.
-        let intent: Intent = serde_json::from_str(call.arguments()).ok()?;
-        let path = result.raw_output.get("path")?.as_str()?;
-        let requested = std::path::Path::new(&intent.path);
-        if !valid(&intent.question, 4096)
-            || !self.paths.iter().any(|p| p == path)
-            || context.cwd.join(requested) != std::path::Path::new(path)
-            || matches!(
-                requested
-                    .file_name()?
-                    .to_str()?
-                    .to_ascii_lowercase()
-                    .as_str(),
-                "agents.md" | "claude.md" | "skill.md" | "gemini.md"
-            )
-        {
-            return None;
-        }
-        Some(Read {
+        Ok(Read {
             session_id: context.session_id.clone(),
             turn_id: self.turn_id.clone(),
             path: path.to_owned(),
@@ -138,9 +177,18 @@ pub(super) async fn apply(
     call: &ToolCall,
     context: &ToolContext,
     result: &mut ToolExecution,
+    identity: Option<ReadIdentity>,
     cancel: CancellationToken,
 ) {
-    let Some(read) = policy.select(call, context, result) else {
+    if call.name() != "read_file" || !result.success {
+        return;
+    }
+    let read = match policy.select(call, context, result) {
+        Ok(read) => read,
+        Err(reason) => return mark(result, reason.into()),
+    };
+    let Some(identity) = identity else {
+        mark(result, "unverified_path".into());
         return;
     };
     let reply = tokio::select! {
@@ -150,12 +198,16 @@ pub(super) async fn apply(
     };
     // A worker can take seconds. Re-open only the original local read via
     // normal access checks, never a path from an answer or a mutating tool.
+    let mut reopened = None;
     let current = tokio::select! {
         biased;
         () = cancel.cancelled() => return,
-        current = crate::tools::execution::read_file_tool_execution(call, context, None) => current,
+        current = crate::tools::execution::read_file_with_identity(call, context, None, Some(&mut reopened)) => current,
     };
-    if !current.success || current.raw_output != result.raw_output {
+    if !current.success
+        || current.raw_output != result.raw_output
+        || reopened.is_none_or(|file| file.key != identity.key)
+    {
         *result = ToolExecution::failed("original read unavailable after delegation");
         mark(result, "source_unavailable".into());
         return;
@@ -198,5 +250,46 @@ pub(super) async fn apply(
 fn mark(result: &mut ToolExecution, reason: String) {
     if let Some(output) = result.raw_output.as_object_mut() {
         output.insert("reader".to_owned(), Value::String(reason));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bulk_read_policy_requires_complete_bounded_scope() -> Result<(), &'static str> {
+        let valid = json!({"version":VERSION,"turnId":"parent","paths":[],
+            "directories":["/project/reports"],"exclude":[],"minBytes":1});
+        let parse =
+            |value| Policy::parse(Some(&serde_json::Map::from_iter([(KEY.to_owned(), value)])));
+        assert!(matches!(Policy::parse(None), Ok(None)));
+        assert!(matches!(parse(valid.clone()), Ok(Some(_))));
+        let paths: Vec<_> = (0..64).map(|i| format!("/project/{i}")).collect();
+        for (field, value) in [
+            ("version", json!(1)),
+            ("unknown", json!(true)),
+            ("directories", json!([])),
+            ("paths", json!(paths)),
+            ("paths", json!(["/a", "/a"])),
+            ("directories", json!(["/"])),
+            ("exclude", json!(["relative"])),
+            ("exclude", json!(["/docs/../x"])),
+            ("exclude", json!(["/docs//x"])),
+            ("exclude", json!(["/docs/*"])),
+            ("exclude", json!(["/docs/"])),
+            ("exclude", json!([format!("/{}", "x".repeat(512))])),
+        ] {
+            let mut input = valid.clone();
+            input
+                .as_object_mut()
+                .ok_or("invalid fixture")?
+                .insert(field.to_string(), value);
+            assert!(
+                matches!(parse(input), Err(e) if e.code == agent_client_protocol::Error::invalid_params().code),
+                "{field}"
+            );
+        }
+        Ok(())
     }
 }

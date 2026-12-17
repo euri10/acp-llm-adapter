@@ -1088,8 +1088,13 @@ async fn read_file_from_local_zero_line_defaults_to_start()
     std::fs::write(temp_root.join("lines.txt"), "a\nb\nc\nd\ne\n")
         .map_err(agent_client_protocol::Error::into_internal_error)?;
 
-    let result =
-        read_file_from_local(&confined_test_path(&temp_root.join("lines.txt"))?, 10, 1).await;
+    let result = read_file_from_local(
+        &confined_test_path(&temp_root.join("lines.txt"))?,
+        10,
+        1,
+        None,
+    )
+    .await;
     assert_eq!(
         result.map_err(|e| agent_client_protocol::Error::internal_error().data(e))?,
         ""
@@ -1109,8 +1114,13 @@ async fn read_file_from_local_line_past_end_returns_empty()
     std::fs::write(temp_root.join("lines.txt"), "a\nb\nc\n")
         .map_err(agent_client_protocol::Error::into_internal_error)?;
 
-    let result =
-        read_file_from_local(&confined_test_path(&temp_root.join("lines.txt"))?, 10, 5).await;
+    let result = read_file_from_local(
+        &confined_test_path(&temp_root.join("lines.txt"))?,
+        10,
+        5,
+        None,
+    )
+    .await;
     assert_eq!(
         result.map_err(|e| agent_client_protocol::Error::internal_error().data(e))?,
         ""

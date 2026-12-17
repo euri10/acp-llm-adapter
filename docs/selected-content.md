@@ -51,18 +51,31 @@ The complete adapter gates remain required.
 
 ## Local bulk reads from a main Session
 
-The maintained v1 adapter advertises version 1 under
+The Linux ACP v1 adapter advertises version 2 under
 `agentCapabilities._meta["io.github.euri10.louiselm.bulkRead"]`. An editor
 opts in separately on each `session/prompt` using the same metadata key.
+Send this only for an explicitly matched, authorized workload. An absent
+or older capability means ordinary reads. Worker `selectedContent` remains version 1.
 
 ```json
-{"version":1,"turnId":"parent-admission","paths":["/project/src/state.rs"],"minBytes":4096}
+{"version":2,"turnId":"parent-admission","paths":["/project/ci.log"],"directories":["/project/reports","/project/docs"],"exclude":["/project/reports/private","/project/docs/agent-testing.md"],"minBytes":4096}
 ```
 
-The editor selects 1–64 exact absolute source paths (512 bytes each), a
-positive minimum byte count up to 131072 and the parent turn ID (256 bytes).
-Only include sources approved for disclosure. Exclude every required instruction
-and reference. The adapter adds an optional `question` to `read_file` for that
+Supply all three arrays, using `[]` for unused lists. Select 1–64 exact files
+and directory trees in total, a positive minimum byte count up to 131072 and
+the parent turn ID (256 bytes). Use canonical absolute paths up to 512 bytes,
+unique within each list, with no trailing slash, root, empty or dot components,
+control characters or glob syntax. Standing permission includes edits and new
+descendants. A new `reports/run.log` qualifies where `reports-old/run.log` does
+not. No directory listing is sent.
+
+The operator must exclude sensitive files and every required reference by
+its real path. Up to 64 exclusions protect the exact name and its descendants
+even against explicit allows. Here `docs/agent-testing.md` stays available
+through ordinary reads. The editor must recheck the resolved path against
+the admitted rule before sharing it with a worker.
+
+The adapter adds an optional `question` to `read_file` for that
 prompt. A successful local read must match an approved canonical path without
 aliasing, have a nonblank question of at most 4096 bytes, and omit both
 `line` and `limit`. AGENTS.md, CLAUDE.md, GEMINI.md and SKILL.md stay direct.
@@ -80,8 +93,13 @@ The extra second allows the editor to settle its 30-second job. Cancellation
 ends the wait. Ordinary main history still persists the Model's tool arguments
 and the actual result it consumed. Keep questions free of private context.
 
-After the wait the adapter repeats only the original confined local read.
+On Linux the adapter checks the actual confined file descriptor via
+`/proc/self/fd` before and after reading. Unverifiable files, aliases and
+multiple hard links stay direct. It pins the opened file while waiting and
+repeats only the original confined local read, checking device and inode.
 A changed result returns the current direct output with `source_changed`.
 A changed path or lost access fails with `source_unavailable`. The ACP tool
-update carries the disposition in `rawOutput.reader`. A worker never supplies
+update carries the disposition in `rawOutput.reader`. Direct decisions use
+`instruction`, `excluded`, `outside_scope`, `unverified_path`, `ordinary_read`,
+`client_read` or `read_size`. A worker never supplies
 a path to open. No fallback replays a parent turn or invokes another tool.

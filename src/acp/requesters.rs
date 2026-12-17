@@ -489,17 +489,27 @@ impl crate::tools::ToolExecutor for EditorTools<'_> {
         cancellation: CancellationToken,
     ) -> BoxFuture<'a, crate::tools::ToolExecution> {
         Box::pin(async move {
+            let mut identity = None;
             let mut result = crate::tools::execution::execute_tools(
                 call,
                 context,
                 store,
                 self.0,
                 cancellation.clone(),
+                self.1.as_ref().map(|_| &mut identity),
             )
             .await;
             if let (Some(peer), Some(policy)) = (self.0, &self.1) {
-                super::bulk_read::apply(policy, peer, call, context, &mut result, cancellation)
-                    .await;
+                super::bulk_read::apply(
+                    policy,
+                    peer,
+                    call,
+                    context,
+                    &mut result,
+                    identity,
+                    cancellation,
+                )
+                .await;
             }
             result
         })
@@ -514,6 +524,6 @@ impl<T: ToolCallRequester> crate::tools::ToolExecutor for T {
         store: &'a SessionStore,
         cancellation: CancellationToken,
     ) -> BoxFuture<'a, crate::tools::ToolExecution> {
-        crate::tools::execution::execute_tools(call, context, store, Some(self), cancellation)
+        crate::tools::execution::execute_tools(call, context, store, Some(self), cancellation, None)
     }
 }

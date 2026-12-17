@@ -78,6 +78,12 @@ impl ConfinedPath {
         self.root.read_to_string(&self.relative)
     }
 
+    pub(crate) fn open_read(&self) -> io::Result<std::fs::File> {
+        self.root
+            .open(&self.relative)
+            .map(cap_std::fs::File::into_std)
+    }
+
     pub(crate) fn write(&self, content: &str) -> io::Result<()> {
         self.root.write(&self.relative, content)
     }
