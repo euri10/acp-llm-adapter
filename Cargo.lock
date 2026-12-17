@@ -1990,9 +1990,9 @@ dependencies = [
 
 [[package]]
 name = "rmcp"
-version = "3.12.1"
+version = "3.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd5a841e76c67fd1268613d8117baaf6b021019b07bc152b2dca77865865fc2d"
+checksum = "a06d302d2b11ffd3eba944bad952c2acf98cc0b94bbe4f892fec3400bacd109b"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -2013,6 +2013,7 @@ dependencies = [
  "schemars 1.2.1",
  "serde",
  "serde_json",
+ "serde_path_to_error",
  "sha2",
  "sse-stream",
  "thiserror",
@@ -2283,6 +2284,17 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "serde_path_to_error"
+version = "0.1.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10a9ff822e371bb5403e391ecd83e182e0e77ba7f6fe0160b795797109d1b457"
+dependencies = [
+ "itoa",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
