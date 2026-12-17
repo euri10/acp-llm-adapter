@@ -1433,6 +1433,23 @@ fn line_number_for_offset(text: &str, offset: usize) -> u32 {
 pub(crate) struct ReadIdentity {
     _file: std::fs::File,
     pub(crate) key: (u64, u64),
+    // Kept separate from ToolExecution so history can only get the direct window.
+    pub(crate) snapshot: Option<String>,
+    pub(crate) incomplete: bool,
+}
+
+fn normalized_snapshot(text: &str) -> Option<String> {
+    let mut snapshot = String::new();
+    for (index, line) in text.lines().enumerate() {
+        if snapshot.len() + usize::from(index != 0) + line.len() > 131_072 {
+            return None;
+        }
+        if index != 0 {
+            snapshot.push('\n');
+        }
+        snapshot.push_str(line);
+    }
+    Some(snapshot)
 }
 
 #[cfg(target_os = "linux")]
@@ -1472,28 +1489,33 @@ async fn read_file_from_local(
             .map_err(|error| read_file_local_error(&path.path, &error))?;
         let proof = initial
             .filter(|key| Some(*key) == verified_key(&file, &path.path))
-            .map(|key| ReadIdentity { _file: file, key });
+            .map(|key| ReadIdentity {
+                _file: file,
+                key,
+                snapshot: normalized_snapshot(&text),
+                incomplete: text.lines().nth(TOOL_OUTPUT_LIMIT).is_some(),
+            });
         Ok::<_, String>((text, proof))
     })
     .await?;
-    if let Some(slot) = identity {
-        *slot = proof;
-    }
-    let lines: Vec<&str> = text.lines().collect();
-
     let start_index = usize::try_from(line.saturating_sub(1))
         .map_err(|error| format!("line number is too large: {error}"))?;
     let max_lines =
         usize::try_from(limit).map_err(|error| format!("line limit is too large: {error}"))?;
 
-    let content = lines
-        .iter()
+    let content = text
+        .lines()
         .skip(start_index)
         .take(max_lines)
-        .copied()
         .collect::<Vec<&str>>()
         .join("\n");
 
+    if let Some(slot) = identity {
+        *slot = proof.map(|mut proof| {
+            proof.incomplete |= content.chars().nth(FILE_OUTPUT_LIMIT).is_some();
+            proof
+        });
+    }
     Ok(content)
 }
 

@@ -51,14 +51,14 @@ The complete adapter gates remain required.
 
 ## Local bulk reads from a main Session
 
-The Linux ACP v1 adapter advertises version 2 under
+The Linux ACP v1 adapter advertises version 3 under
 `agentCapabilities._meta["io.github.euri10.louiselm.bulkRead"]`. An editor
 opts in separately on each `session/prompt` using the same metadata key.
 Send this only for an explicitly matched, authorized workload. An absent
 or older capability means ordinary reads. Worker `selectedContent` remains version 1.
 
 ```json
-{"version":2,"turnId":"parent-admission","paths":["/project/ci.log"],"directories":["/project/reports","/project/docs"],"exclude":["/project/reports/private","/project/docs/agent-testing.md"],"minBytes":4096}
+{"version":3,"turnId":"parent-admission","paths":["/project/ci.log"],"directories":["/project/reports","/project/docs"],"exclude":["/project/reports/private","/project/docs/agent-testing.md"],"minBytes":4096}
 ```
 
 Supply all three arrays, using `[]` for unused lists. Select 1–64 exact files
@@ -75,16 +75,28 @@ even against explicit allows. Here `docs/agent-testing.md` stays available
 through ordinary reads. The editor must recheck the resolved path against
 the admitted rule before sharing it with a worker.
 
-The adapter adds an optional `question` to `read_file` for that
+The adapter adds optional `question` and `whole_file` fields to `read_file` for that
 prompt. A successful local read must match an approved canonical path without
 aliasing, have a nonblank question of at most 4096 bytes, and omit both
 `line` and `limit`. AGENTS.md, CLAUDE.md, GEMINI.md and SKILL.md stay direct.
-The adapter declines delegation at the 200-line boundary, on character
-truncation, above 128 KiB, and for editor-backed reads, shell and MCP tools.
+Editor-backed reads, shell and MCP tools stay direct. A question alone
+qualifies only a complete read below 200 lines without character truncation.
+
+For complete analysis of a 2,000-line report, use these tool arguments.
+
+```json
+{"path":"reports/run.log","question":"Which failures recur?","whole_file":true}
+```
+
+Only boolean `true` permits a larger snapshot. The adapter joins all LF or
+CRLF lines with LF, omitting the final terminator. It refuses snapshots over
+131072 bytes and never submits a prefix. The editor must also enforce the
+configured limit on the complete encoded prompt, including instructions,
+question, path, provenance and JSON overhead, before worker dispatch.
 
 Before appending the result to history, the adapter requests
-`_louiselm/bulkRead` with `sessionId`, `turnId`, resolved `path`, `question`
-and complete line-normalized `content`. The editor checks authority and
+`_louiselm/bulkRead` with `sessionId`, `turnId`, resolved `path`, `question`,
+boolean `wholeFile` and complete line-normalized `content`. The editor checks authority and
 qualification, runs the confined helper and returns either a bounded
 `answer` and nonempty `references` (inclusive 1-based `first` and `last`),
 or a direct-read `reason`. The adapter supplies the path itself. A bad reply,
@@ -96,9 +108,15 @@ and the actual result it consumed. Keep questions free of private context.
 On Linux the adapter checks the actual confined file descriptor via
 `/proc/self/fd` before and after reading. Unverifiable files, aliases and
 multiple hard links stay direct. It pins the opened file while waiting and
-repeats only the original confined local read, checking device and inode.
+repeats only the original confined local read, checking device, inode and
+the complete normalized snapshot, including changes past line 200.
 A changed result returns the current direct output with `source_changed`.
-A changed path or lost access fails with `source_unavailable`. The ACP tool
+A changed path or lost access fails with `source_unavailable`. Incomplete
+whole-file fallbacks start with
+`[Incomplete read. Request targeted lines with line and limit.]` within
+the ordinary 200-line and 65,536-character limits. A worker gets one
+attempt. The editor must bypass duplicate failures for the same Session,
+turn, extent, path, normalized contents and question. The ACP tool
 update carries the disposition in `rawOutput.reader`. Direct decisions use
 `instruction`, `excluded`, `outside_scope`, `unverified_path`, `ordinary_read`,
 `client_read` or `read_size`. A worker never supplies

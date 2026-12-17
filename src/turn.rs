@@ -580,6 +580,10 @@ async fn run_prompt_turn(
                         "Explicit ranges are direct."
                     )
                 }));
+                properties.insert("whole_file".to_owned(), serde_json::json!({
+                    "type": "boolean",
+                    "description": "Set true only for complete file analysis with a question and no line or limit. This may share the entire file with an approved reader. If incomplete, request targeted lines."
+                }));
             }
             *read = ToolDefinition::new(read.name(), read.description(), schema);
         }

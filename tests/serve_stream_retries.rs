@@ -809,7 +809,7 @@ async fn bulk_read_directory_checks_each_snapshot_before_model_consumption()
     let file = reports.join("new.log");
     let required = reports.join("guide.txt");
     let policy = json!({
-        "version":2,"turnId":"parent","paths":[required],"directories":[reports],
+        "version":3,"turnId":"parent","paths":[required],"directories":[reports],
         "exclude":[required,reports.join("private")],"minBytes":1
     });
     std::fs::create_dir(dir.join("reports-old"))?;
@@ -1025,7 +1025,7 @@ async fn bulk_read_case(
         "params":{
             "sessionId":serve.session_id(),"prompt":[{"type":"text","text":"read"}],
             "_meta":{"io.github.euri10.louiselm.bulkRead":{
-                "version":2,"turnId":"parent","paths":[path,dir.join("direct.rs")],"directories":[],"exclude":[],"minBytes":4096
+                "version":3,"turnId":"parent","paths":[path,dir.join("direct.rs")],"directories":[],"exclude":[],"minBytes":4096
             }}
         }
     })).await?;
@@ -1039,7 +1039,7 @@ async fn bulk_read_case(
     assert_eq!(
         request.get("params"),
         Some(
-            &json!({"sessionId":serve.session_id(),"turnId":"parent","path":path,"question":"Which state?","content":source})
+            &json!({"sessionId":serve.session_id(),"turnId":"parent","path":path,"question":"Which state?","content":source,"wholeFile":false})
         )
     );
     match change {
@@ -1168,4 +1168,242 @@ fn verify_results(
         (direct.as_str(), direct.as_str(), "mandatory")
     );
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn bulk_read_whole_file_replaces_only_explicit_analysis() -> Result<(), Box<dyn Error>> {
+    let source = format!("HEAD\n{}TAIL", "row\n".repeat(1998));
+    let answer = json!({"answer":"end","references":[{"first":2000,"last":2000}]});
+    whole_file_case(&source, analysis(), Some(answer), None, "answered").await?;
+    let direct = source.lines().take(200).collect::<Vec<_>>().join("\n");
+    for args in [
+        json!({"path":"report","whole_file":true}),
+        json!({"path":"report","whole_file":"true","question":"Where?"}),
+        json!({"path":"report","whole_file":true,"question":" "}),
+        json!({"path":"report","whole_file":true,"question":"Where?","line":1}),
+    ] {
+        assert_eq!(
+            whole_file_case(&source, args, None, None, "ordinary_read").await?,
+            direct
+        );
+    }
+    let limited = json!({"path":"report","whole_file":true,"question":"Where?","limit":1});
+    assert_eq!(
+        whole_file_case(&source, limited, None, None, "ordinary_read").await?,
+        "HEAD"
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn analysis() -> Value {
+    json!({"path":"report","question":"Where?","whole_file":true})
+}
+
+#[cfg(target_os = "linux")]
+const INCOMPLETE: &str = "[Incomplete read. Request targeted lines with line and limit.] ";
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn bulk_read_window_boundary_and_wide_lines() -> Result<(), Box<dyn Error>> {
+    for count in [199, 200, 201] {
+        let source = format!("{}tail", "row\n".repeat(count - 1));
+        let direct = source.lines().take(200).collect::<Vec<_>>().join("\n");
+        let ordinary = json!({"path":"report","question":"Where?"});
+        let reply = json!({"reason":"request_limit"});
+        let reason = if count == 199 {
+            "request_limit"
+        } else {
+            "read_size"
+        };
+        assert_eq!(
+            whole_file_case(
+                &source,
+                ordinary,
+                (count == 199).then(|| reply.clone()),
+                None,
+                reason
+            )
+            .await?,
+            direct
+        );
+        let expected = if count > 200 {
+            format!("{INCOMPLETE}{direct}")
+        } else {
+            direct
+        };
+        assert_eq!(
+            whole_file_case(&source, analysis(), Some(reply), None, "request_limit").await?,
+            expected
+        );
+    }
+    let wide = format!("{}TAIL", "x".repeat(65537));
+    let reply = json!({"reason":"input_limit"});
+    let fallback = whole_file_case(&wide, analysis(), Some(reply), None, "input_limit").await?;
+    assert_eq!(
+        fallback,
+        format!("{INCOMPLETE}{}", "x".repeat(65536 - INCOMPLETE.len()))
+    );
+    let overflow = format!("{}TAIL", "x".repeat(131_073));
+    assert_eq!(
+        whole_file_case(&overflow, analysis(), None, None, "read_size").await?,
+        fallback
+    );
+    // Exceeding the reader's byte limit need not truncate a direct character window.
+    let multibyte = "界".repeat(45000);
+    assert_eq!(
+        whole_file_case(&multibyte, analysis(), None, None, "read_size").await?,
+        multibyte
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn bulk_read_whole_file_revalidates_tail_and_bounds_failures() -> Result<(), Box<dyn Error>> {
+    let prefix = "row\n".repeat(200);
+    let source = format!("{prefix}old");
+    let fallback = format!("{INCOMPLETE}{}", prefix.trim_end());
+    let answer = json!({"answer":"stale","references":[{"first":201,"last":201}]});
+    for (reply, change, reason) in [
+        (
+            answer.clone(),
+            Some(format!("{prefix}new")),
+            "source_changed",
+        ),
+        (
+            json!({"answer":"fake","references":[{"first":201,"last":202}]}),
+            None,
+            "invalid_answer",
+        ),
+        (json!({"reason":"deadline"}), None, "deadline"),
+        (json!({"reason":"already_failed"}), None, "already_failed"),
+    ] {
+        assert_eq!(
+            whole_file_case(&source, analysis(), Some(reply), change.as_deref(), reason).await?,
+            fallback
+        );
+    }
+    let lost = whole_file_case(
+        &source,
+        analysis(),
+        Some(answer.clone()),
+        Some("remove"),
+        "source_unavailable",
+    )
+    .await?;
+    assert!(lost.contains("unavailable") && !lost.contains("row") && !lost.contains("stale"));
+    whole_file_case(
+        &source,
+        analysis(),
+        Some(answer),
+        Some("cancel"),
+        "cancelled",
+    )
+    .await?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+async fn whole_file_case(
+    source: &str,
+    args: Value,
+    reply: Option<Value>,
+    change: Option<&str>,
+    reason: &str,
+) -> Result<String, Box<dyn Error>> {
+    let dir = std::env::temp_dir().join(format!("adapter-reader-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir)?;
+    let dir = dir.canonicalize()?;
+    let path = dir.join("report");
+    std::fs::write(&path, format!("{}\r\n", source.replace('\n', "\r\n")))?;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let router = reading_provider(tx, read_calls(std::slice::from_ref(&args)));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let mut server = JoinSet::new();
+    server.spawn(async move { axum::serve(listener, router).await });
+    let mut serve = Serve::start_with(
+        serve_command(&url, &dir),
+        json!({"cwd":dir,"mcpServers":[]}),
+    )
+    .await?;
+    serve.send(&json!({
+        "jsonrpc":"2.0","method":"session/prompt","id":90,
+        "params":{"sessionId":serve.session_id(),"prompt":[{"type":"text","text":"read"}],
+            "_meta":{"io.github.euri10.louiselm.bulkRead":{
+                "version":3,"turnId":"parent","paths":[path],"directories":[],"exclude":[],"minBytes":1
+            }}}
+    })).await?;
+    let mut stop = serve
+        .pump(Duration::from_secs(8), Some(90), || false)
+        .await?;
+    if let Some(reply) = reply {
+        let Stopped::ClientRequest(request) = stop else {
+            return Err(format!("expected whole reader, got {stop:?}").into());
+        };
+        assert_eq!(request.get("method"), Some(&json!("_louiselm/bulkRead")));
+        assert_eq!(
+            request.get("params"),
+            Some(&json!({"sessionId":serve.session_id(),
+            "turnId":"parent","path":path,"question":"Where?","wholeFile":args.get("whole_file").is_some(),"content":source}))
+        );
+        match change {
+            Some("remove") => std::fs::remove_file(&path)?,
+            Some("cancel") => {
+                serve
+                    .notify("session/cancel", &json!({"sessionId":serve.session_id()}))
+                    .await?;
+            }
+            Some(text) => std::fs::write(&path, text)?,
+            None => {}
+        }
+        if change != Some("cancel") {
+            serve.respond(&request, reply).await?;
+        }
+        stop = serve
+            .pump(Duration::from_secs(8), Some(90), || false)
+            .await?;
+    }
+    let Stopped::Response(response) = stop else {
+        return Err("unexpected second request".into());
+    };
+    assert!(rx.try_recv()?.to_string().contains("whole_file"));
+    let result = if change == Some("cancel") {
+        assert_eq!(
+            response.pointer("/result/stopReason"),
+            Some(&json!("cancelled"))
+        );
+        String::new()
+    } else {
+        assert!(
+            serve
+                .updates("tool_call_update")
+                .iter()
+                .any(|u| u.pointer("/rawOutput/reader") == Some(&json!(reason))),
+            "missing {reason}"
+        );
+        let next = rx.try_recv()?;
+        let result = next
+            .get("messages")
+            .and_then(Value::as_array)
+            .and_then(|v| v.last())
+            .filter(|m| m.get("role") == Some(&json!("tool")))
+            .and_then(|m| m.get("content")?.as_str())
+            .ok_or("missing tool result")?;
+        if reason == "answered" {
+            assert_eq!(
+                serde_json::from_str::<Value>(result)?,
+                json!({"path":path,"reader_answer":"end","references":[{"first":2000,"last":2000}]})
+            );
+        }
+        result.to_owned()
+    };
+    assert!(rx.try_recv().is_err());
+    serve.disconnect();
+    assert!(serve.wait(Duration::from_secs(5)).await?.success());
+    server.shutdown().await;
+    std::fs::remove_dir_all(dir)?;
+    Ok(result)
 }

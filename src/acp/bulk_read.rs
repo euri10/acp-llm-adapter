@@ -10,7 +10,7 @@ use acp_llm_adapter::llm::ToolCall;
 use tokio_util::sync::CancellationToken;
 
 pub(super) const KEY: &str = "io.github.euri10.louiselm.bulkRead";
-pub(super) const VERSION: u8 = 2;
+pub(super) const VERSION: u8 = 3;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -81,6 +81,7 @@ pub(crate) struct Read {
     path: String,
     question: String,
     content: String,
+    whole_file: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonRpcResponse)]
@@ -107,6 +108,8 @@ pub(crate) struct Lines {
 struct Intent {
     path: String,
     question: String,
+    #[serde(default)]
+    whole_file: bool,
 }
 
 impl Policy {
@@ -114,14 +117,15 @@ impl Policy {
         &self,
         call: &ToolCall,
         context: &ToolContext,
-        result: &ToolExecution,
+        result: &mut ToolExecution,
+        proof: &ReadIdentity,
     ) -> Result<Read, &'static str> {
-        if result.raw_output.get("source").and_then(Value::as_str) != Some("local") {
-            return Err("client_read");
-        }
         let intent: Intent = serde_json::from_str(call.arguments()).map_err(|_| "ordinary_read")?;
         if !valid(&intent.question, 4096) {
             return Err("ordinary_read");
+        }
+        if intent.whole_file {
+            mark_incomplete(result, proof);
         }
         let path = result
             .raw_output
@@ -153,11 +157,12 @@ impl Policy {
         {
             return Err("outside_scope");
         }
-        if result.content.len() < self.min_bytes
-            || result.content.len() > 131_072
-            || result.content.contains(['\0', '\r'])
-            || result.content.chars().count() > FILE_OUTPUT_LIMIT
-            || result.content.split('\n').count() >= TOOL_OUTPUT_LIMIT
+        let snapshot = proof.snapshot.as_deref().ok_or("read_size")?;
+        if snapshot.len() < self.min_bytes
+            || snapshot.contains(['\0', '\r'])
+            || (!intent.whole_file
+                && (snapshot != result.content
+                    || snapshot.split('\n').count() >= TOOL_OUTPUT_LIMIT))
         {
             return Err("read_size");
         }
@@ -166,7 +171,8 @@ impl Policy {
             turn_id: self.turn_id.clone(),
             path: path.to_owned(),
             question: intent.question,
-            content: result.content.clone(),
+            content: snapshot.to_owned(),
+            whole_file: intent.whole_file,
         })
     }
 }
@@ -183,14 +189,18 @@ pub(super) async fn apply(
     if call.name() != "read_file" || !result.success {
         return;
     }
-    let read = match policy.select(call, context, result) {
+    if result.raw_output.get("source").and_then(Value::as_str) != Some("local") {
+        return mark(result, "client_read".into());
+    }
+    let Some(identity) = identity else {
+        return mark(result, "unverified_path".into());
+    };
+    let read = match policy.select(call, context, result, &identity) {
         Ok(read) => read,
         Err(reason) => return mark(result, reason.into()),
     };
-    let Some(identity) = identity else {
-        mark(result, "unverified_path".into());
-        return;
-    };
+    let lines = read.content.split('\n').count();
+    let whole_file = read.whole_file;
     let reply = tokio::select! {
         biased;
         () = cancel.cancelled() => return,
@@ -204,20 +214,20 @@ pub(super) async fn apply(
         () = cancel.cancelled() => return,
         current = crate::tools::execution::read_file_with_identity(call, context, None, Some(&mut reopened)) => current,
     };
-    if !current.success
-        || current.raw_output != result.raw_output
-        || reopened.is_none_or(|file| file.key != identity.key)
-    {
+    let Some(file) = reopened.filter(|file| {
+        current.success && current.raw_output == result.raw_output && file.key == identity.key
+    }) else {
         *result = ToolExecution::failed("original read unavailable after delegation");
-        mark(result, "source_unavailable".into());
-        return;
-    }
-    if current.content != result.content {
+        return mark(result, "source_unavailable".into());
+    };
+    if file.snapshot != identity.snapshot {
         *result = current;
+        if whole_file {
+            mark_incomplete(result, &file);
+        }
         mark(result, "source_changed".into());
         return;
     }
-    let lines = result.content.split('\n').count();
     let reason = match reply {
         Ok(Ok(Reply::Answer { answer, references }))
             if valid(&answer, 65536)
@@ -245,6 +255,17 @@ pub(super) async fn apply(
         Ok(Ok(_)) => "invalid_answer".to_owned(),
     };
     mark(result, reason);
+}
+
+fn mark_incomplete(result: &mut ToolExecution, proof: &ReadIdentity) {
+    if proof.incomplete {
+        const NOTE: &str = "[Incomplete read. Request targeted lines with line and limit.] ";
+        result.content = NOTE
+            .chars()
+            .chain(result.content.chars())
+            .take(FILE_OUTPUT_LIMIT)
+            .collect();
+    }
 }
 
 fn mark(result: &mut ToolExecution, reason: String) {
