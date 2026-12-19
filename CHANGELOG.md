@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.5](https://github.com/euri10/acp-llm-adapter/compare/v0.10.4...v0.10.5) - 2026-12-19
+
+### Added
+
+- *(acp)* correlate each bulk read with its final source check
+- *(acp)* analyze explicit whole-file reads with bounded fallback
+- *(acp)* enforce reader file and directory exclusions on confined reads
+- *(acp)* delegate approved local reads before Model consumption
+
+### Fixed
+
+- *(acp)* recheck the original local read after delegation
+
 ## [0.10.4](https://github.com/euri10/acp-llm-adapter/compare/v0.10.3...v0.10.4) - 2026-12-14
 
 ### Fixed
