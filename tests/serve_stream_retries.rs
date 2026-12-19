@@ -809,7 +809,7 @@ async fn bulk_read_directory_checks_each_snapshot_before_model_consumption()
     let file = reports.join("new.log");
     let required = reports.join("guide.txt");
     let policy = json!({
-        "version":3,"turnId":"parent","paths":[required],"directories":[reports],
+        "version":4,"turnId":"parent","paths":[required],"directories":[reports],
         "exclude":[required,reports.join("private")],"minBytes":1
     });
     std::fs::create_dir(dir.join("reports-old"))?;
@@ -1025,7 +1025,7 @@ async fn bulk_read_case(
         "params":{
             "sessionId":serve.session_id(),"prompt":[{"type":"text","text":"read"}],
             "_meta":{"io.github.euri10.louiselm.bulkRead":{
-                "version":3,"turnId":"parent","paths":[path,dir.join("direct.rs")],"directories":[],"exclude":[],"minBytes":4096
+                "version":4,"turnId":"parent","paths":[path,dir.join("direct.rs")],"directories":[],"exclude":[],"minBytes":4096
             }}
         }
     })).await?;
@@ -1036,10 +1036,15 @@ async fn bulk_read_case(
         return Err(format!("expected reader before second request, got {stop:?}").into());
     };
     assert_eq!(request.get("method"), Some(&json!("_louiselm/bulkRead")));
+    let job = request
+        .pointer("/params/jobId")
+        .and_then(Value::as_str)
+        .ok_or("missing reader job")?;
+    uuid::Uuid::parse_str(job)?;
     assert_eq!(
         request.get("params"),
         Some(
-            &json!({"sessionId":serve.session_id(),"turnId":"parent","path":path,"question":"Which state?","content":source,"wholeFile":false})
+            &json!({"sessionId":serve.session_id(),"turnId":"parent","jobId":job,"path":path,"question":"Which state?","content":source,"wholeFile":false})
         )
     );
     match change {
@@ -1058,10 +1063,17 @@ async fn bulk_read_case(
             .await?,
         Stopped::Response(_)
     ));
+    let next = [rx.try_recv()?, rx.try_recv()?];
+    assert!(serve.updates("tool_call_update").iter().any(|u| {
+        u.pointer("/rawOutput/readerJobId").and_then(Value::as_str) == Some(job)
+            && u.pointer("/rawOutput/reader").and_then(Value::as_str) == Some(expected)
+    }));
+    assert!(!next.iter().any(|body| body.to_string().contains(job)));
+    let [first, follow_up] = next;
     verify_results(
         &serve,
-        &rx.try_recv()?,
-        &rx.try_recv()?,
+        &first,
+        &follow_up,
         expected,
         &source,
         change.is_some(),
@@ -1333,7 +1345,7 @@ async fn whole_file_case(
         "jsonrpc":"2.0","method":"session/prompt","id":90,
         "params":{"sessionId":serve.session_id(),"prompt":[{"type":"text","text":"read"}],
             "_meta":{"io.github.euri10.louiselm.bulkRead":{
-                "version":3,"turnId":"parent","paths":[path],"directories":[],"exclude":[],"minBytes":1
+                "version":4,"turnId":"parent","paths":[path],"directories":[],"exclude":[],"minBytes":1
             }}}
     })).await?;
     let mut stop = serve
@@ -1347,7 +1359,7 @@ async fn whole_file_case(
         assert_eq!(
             request.get("params"),
             Some(&json!({"sessionId":serve.session_id(),
-            "turnId":"parent","path":path,"question":"Where?","wholeFile":args.get("whole_file").is_some(),"content":source}))
+            "turnId":"parent","jobId":request.pointer("/params/jobId"),"path":path,"question":"Where?","wholeFile":args.get("whole_file").is_some(),"content":source}))
         );
         match change {
             Some("remove") => std::fs::remove_file(&path)?,

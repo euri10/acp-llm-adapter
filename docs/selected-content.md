@@ -51,14 +51,14 @@ The complete adapter gates remain required.
 
 ## Local bulk reads from a main Session
 
-The Linux ACP v1 adapter advertises version 3 under
+The Linux ACP v1 adapter advertises version 4 under
 `agentCapabilities._meta["io.github.euri10.louiselm.bulkRead"]`. An editor
 opts in separately on each `session/prompt` using the same metadata key.
 Send this only for an explicitly matched, authorized workload. An absent
 or older capability means ordinary reads. Worker `selectedContent` remains version 1.
 
 ```json
-{"version":3,"turnId":"parent-admission","paths":["/project/ci.log"],"directories":["/project/reports","/project/docs"],"exclude":["/project/reports/private","/project/docs/agent-testing.md"],"minBytes":4096}
+{"version":4,"turnId":"parent-admission","paths":["/project/ci.log"],"directories":["/project/reports","/project/docs"],"exclude":["/project/reports/private","/project/docs/agent-testing.md"],"minBytes":4096}
 ```
 
 Supply all three arrays, using `[]` for unused lists. Select 1–64 exact files
@@ -95,7 +95,7 @@ configured limit on the complete encoded prompt, including instructions,
 question, path, provenance and JSON overhead, before worker dispatch.
 
 Before appending the result to history, the adapter requests
-`_louiselm/bulkRead` with `sessionId`, `turnId`, resolved `path`, `question`,
+`_louiselm/bulkRead` with `sessionId`, `turnId`, `jobId`, resolved `path`, `question`,
 boolean `wholeFile` and complete line-normalized `content`. The editor checks authority and
 qualification, runs the confined helper and returns either a bounded
 `answer` and nonempty `references` (inclusive 1-based `first` and `last`),
@@ -117,7 +117,11 @@ whole-file fallbacks start with
 the ordinary 200-line and 65,536-character limits. A worker gets one
 attempt. The editor must bypass duplicate failures for the same Session,
 turn, extent, path, normalized contents and question. The ACP tool
-update carries the disposition in `rawOutput.reader`. Direct decisions use
+update carries the disposition in `rawOutput.reader`. For each bridge request
+the adapter generates a fresh 32-character lowercase hexadecimal UUID and
+returns it as `rawOutput.readerJobId` even if the source disappears. Match
+that ID to the request before applying a decision. It stays out of Model
+messages. Direct decisions before the bridge have no job ID and use
 `instruction`, `excluded`, `outside_scope`, `unverified_path`, `ordinary_read`,
 `client_read` or `read_size`. A worker never supplies
 a path to open. No fallback replays a parent turn or invokes another tool.

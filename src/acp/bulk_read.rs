@@ -10,7 +10,7 @@ use acp_llm_adapter::llm::ToolCall;
 use tokio_util::sync::CancellationToken;
 
 pub(super) const KEY: &str = "io.github.euri10.louiselm.bulkRead";
-pub(super) const VERSION: u8 = 3;
+pub(super) const VERSION: u8 = 4;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -78,6 +78,7 @@ fn valid(value: &str, limit: usize) -> bool {
 pub(crate) struct Read {
     session_id: String,
     turn_id: String,
+    job_id: String,
     path: String,
     question: String,
     content: String,
@@ -169,6 +170,7 @@ impl Policy {
         Ok(Read {
             session_id: context.session_id.clone(),
             turn_id: self.turn_id.clone(),
+            job_id: uuid::Uuid::new_v4().simple().to_string(),
             path: path.to_owned(),
             question: intent.question,
             content: snapshot.to_owned(),
@@ -201,6 +203,8 @@ pub(super) async fn apply(
     };
     let lines = read.content.split('\n').count();
     let whole_file = read.whole_file;
+    // Keep correlation outside Model messages, including on reopen failure.
+    let job = read.job_id.clone();
     let reply = tokio::select! {
         biased;
         () = cancel.cancelled() => return,
@@ -218,14 +222,14 @@ pub(super) async fn apply(
         current.success && current.raw_output == result.raw_output && file.key == identity.key
     }) else {
         *result = ToolExecution::failed("original read unavailable after delegation");
-        return mark(result, "source_unavailable".into());
+        return settle(result, job, "source_unavailable".into());
     };
     if file.snapshot != identity.snapshot {
         *result = current;
         if whole_file {
             mark_incomplete(result, &file);
         }
-        mark(result, "source_changed".into());
+        settle(result, job, "source_changed".into());
         return;
     }
     let reason = match reply {
@@ -254,6 +258,13 @@ pub(super) async fn apply(
         Ok(Err(_)) => "bridge_failed".to_owned(),
         Ok(Ok(_)) => "invalid_answer".to_owned(),
     };
+    settle(result, job, reason);
+}
+
+fn settle(result: &mut ToolExecution, job: String, reason: String) {
+    if let Some(output) = result.raw_output.as_object_mut() {
+        output.insert("readerJobId".to_owned(), Value::String(job));
+    }
     mark(result, reason);
 }
 
