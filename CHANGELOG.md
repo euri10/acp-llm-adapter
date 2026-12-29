@@ -8,6 +8,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.5](https://github.com/euri10/acp-llm-adapter/compare/v0.10.4...v0.10.5) - 2026-12-29
+
+### Added
+
+- *(acp)* correlate each bulk read with its final source check
+- *(acp)* analyze explicit whole-file reads with bounded fallback
+- *(acp)* enforce reader file and directory exclusions on confined reads
+- *(acp)* delegate approved local reads before Model consumption
+
+### Fixed
+
+- *(acp)* preserve v2 usage updates with SDK 5.9.0
+- *(acp)* recheck the original local read after delegation
+
+### Other
+
+- *(cc-connect)* verify session restore and thought display on stable 1.5.5
+- Merge pull request #128 from euri10/dependabot/cargo/agent-client-protocol-5.9.0
+- Merge pull request #135 from euri10/dependabot/cargo/rmcp-3.15.0
+- Merge pull request #134 from euri10/dependabot/cargo/tracing-subscriber-0.3.24
+- Merge pull request #132 from euri10/dependabot/cargo/tracing-0.1.45
+- *(deps)* bump rmcp from 3.12.1 to 3.15.0
+- *(deps)* bump tracing-subscriber from 0.3.23 to 0.3.24
+- *(deps)* bump tracing from 0.1.44 to 0.1.45
+- *(deps)* bump tokio from 1.54.1 to 1.54.2
+- *(deps)* bump agent-client-protocol from 5.7.0 to 5.9.0
+
 ## [0.10.4](https://github.com/euri10/acp-llm-adapter/compare/v0.10.3...v0.10.4) - 2026-12-14
 
 ### Fixed
