@@ -58,7 +58,8 @@ smoke.run("agentic", function()
     error("missing permission choice " .. kind)
   end
   step("reply, read and search")
-  send("Say hello")
+  local first_prompt = "Say hello"
+  send(first_prompt)
   finish()
   assert(chat():find(smoke.reply, 1, true), "reply absent")
   send(smoke.tool_prompt("read_file", { path = "hello.py" }))
@@ -79,16 +80,16 @@ smoke.run("agentic", function()
   assert(table.concat(before, "\n") .. "\n" == smoke.hello, "preview old side differs from file")
   local expected = smoke.hello:gsub("def greet%(name%):\n", smoke.docstring_edit.new_text)
   assert(
-    table.concat(after, "\n") == expected,
+    table.concat(after, "\n") .. "\n" == expected,
     "preview new side differs from intended edit:\n"
-      .. vim.inspect({ before = before, after = after, expected = expected, diff = tracker.diff })
+      .. vim.inspect({ before = before, after = after, expected = expected, diffs = tracker.diffs })
   )
   assert(vim.api.nvim_win_get_buf(split.new_winid) == split.new_bufnr, "preview is not displayed")
   vim.fn.writefile(after, evidence .. "/approval-new.py")
-  assert(tracker.diff, "ACP diff absent")
+  assert(tracker.diffs and #tracker.diffs == 1, "expected one ACP diff for hello.py")
   choose("allow_once")
   finish()
-  assert(smoke.read(project .. "/hello.py"):find('"""Greet someone."""', 1, true))
+  assert(smoke.read(project .. "/hello.py") == expected, "approved edit differs from the preview")
 
   step("rejected write")
   send(smoke.tool_prompt("write_file", { path = "denied.txt", content = "must not be written" }))
@@ -154,9 +155,12 @@ smoke.run("agentic", function()
   step("restore session")
   agentic.destroy_session()
   local old_select = vim.ui.select
-  vim.ui.select = function(items, _, callback)
+  local saved_title, picker_label
+  vim.ui.select = function(items, opts, callback)
     for _, item in ipairs(items) do
       if item.session_id == session_id then
+        saved_title = item.title
+        picker_label = opts.format_item(item)
         callback(item)
         return
       end
@@ -172,6 +176,8 @@ smoke.run("agentic", function()
     end
   end)
   vim.ui.select = old_select
+  assert(saved_title == first_prompt, "unexpected saved title: " .. tostring(saved_title))
+  assert(picker_label:find(first_prompt, 1, true), "restore picker omitted the user request")
   assert(chat():find("Continue after cancellation", 1, true), "restored transcript lacks previous prompt")
   assert(session.config_options:get_model_id() == model, "restored model differs")
   send("!history Continue after cancellation")

@@ -7,11 +7,10 @@ in the Lua file.
 
 ## Tested boundary
 
-Checked on 2026-11-06, Linux x86_64, adapter **v0.10.0** (runtime source
-`1bc1e27`), agentic.nvim
-[`f0bef086b3ed6121d9a18a5a820d071c69f2f0f5`](https://github.com/carlos-algms/agentic.nvim/tree/f0bef086b3ed6121d9a18a5a820d071c69f2f0f5),
-Neovim **0.12.5** and **0.13.0-dev-1511+g5209695703**. The installation route
-was a locked Cargo build and the pinned plugin source archive.
+Checked on 2026-12-29 on Linux x86_64 with adapter **v0.10.5**, agentic.nvim
+[`cbc1fc974aca2891fe3e50c37e0f9458de3bef79`](https://github.com/carlos-algms/agentic.nvim/tree/cbc1fc974aca2891fe3e50c37e0f9458de3bef79),
+and Neovim **0.12.5** and **0.14.0-dev-146+g9e12583694**. The check uses a
+locked Cargo build and the pinned plugin source.
 
 The offline checks run the **actual client, adapter, permission UI buffers, and file
 tools**, using a localhost synthetic OpenAI-compatible provider and a dummy
@@ -22,11 +21,12 @@ outside-user adoption. GLM/Groq were not run in this client.
 | --- | --- |
 | Start | ACP v1; custom command/args; environment key accepted by fixture; `ask` mode |
 | Read/search/edit | Read `hello.py`, find `def greet`, add a docstring after approval |
-| Preview | Displayed split has the full original and intended new file; untouched code remains |
+| Preview | The split shows the full original and proposed files. After approval, the file on disk matches the new side exactly |
 | Deny | Reject a write; `denied.txt` remains absent |
 | Cancel | Stop an approved running shell before its delayed write; wait beyond the delay; next prompt works |
 | Settings | Shift-Tab changes `ask` → `plan` → `ask`; model picker changes the model in the next provider request |
-| Continue | Follow-up after cancellation; hide/show panel; destroy widget and restore via the saved-session picker, retaining id, transcript, model, and history in the next provider request |
+| Continue | A follow-up works after cancellation and after hiding and reopening the panel |
+| Restore | The picker shows the first request (`Say hello`). Restoring the session preserves its id, transcript, model and history in the next provider request |
 
 The pinned client advertises no editor filesystem or terminal capability;
 the adapter executes these tools locally. Built-in file tools stay within the
@@ -43,7 +43,8 @@ in the observed cases. Tracked locally as `daa-agentic-stop-reap-6bjc`.
 
 ## Separate live pilot
 
-On the same date, an agent-operated interactive Neovim 0.12.5 run used the
+On 2026-11-06, an agent-operated interactive Neovim 0.12.5 run with adapter
+**v0.10.0** and agentic.nvim [`f0bef086`](https://github.com/carlos-algms/agentic.nvim/tree/f0bef086b3ed6121d9a18a5a820d071c69f2f0f5) used the
 **real DeepSeek API**, model `deepseek-v4-pro`, Low reasoning effort and a
 4096-token output cap. The operator issued each action after inspecting the
 client state, displayed buffers and disk. This was separate from the automated
@@ -65,10 +66,11 @@ rejected filename and cancelled command. Graceful stdin EOF reaped the adapter
 before Neovim exited. This proves this small live flow, not model quality on
 other tasks, another backend, or return use by an outside user.
 
-Observed friction: the restore picker title starts with injected environment
-metadata rather than the task. Select by session id if needed. This is tracked
-as `daa-agentic-session-title-4hj7`; the title policy needs a separate design
-decision because other clients put context before the user's request.
+The older plugin showed environment metadata as the session title. With
+[Agentic #332](https://github.com/carlos-algms/agentic.nvim/pull/332), the
+pinned version sends that metadata as an embedded resource when the adapter
+advertises support. The offline check verifies the title of a newly created
+session. For older entries, select by session id if needed.
 
 ## Run a small pilot
 
@@ -80,9 +82,9 @@ From this adapter checkout (for the Lua recipe), with Neovim, curl and tar:
 acp-llm-adapter --version
 export AGENTIC_RECIPE="$PWD/examples/agentic.lua"
 export AGENTIC_PILOT="$(mktemp -d)"
-curl -fsSL https://codeload.github.com/carlos-algms/agentic.nvim/tar.gz/f0bef086b3ed6121d9a18a5a820d071c69f2f0f5 |
+curl -fsSL https://codeload.github.com/carlos-algms/agentic.nvim/tar.gz/cbc1fc974aca2891fe3e50c37e0f9458de3bef79 |
   tar -xz -C "$AGENTIC_PILOT"
-export AGENTIC_PLUGIN="$AGENTIC_PILOT/agentic.nvim-f0bef086b3ed6121d9a18a5a820d071c69f2f0f5"
+export AGENTIC_PLUGIN="$AGENTIC_PILOT/agentic.nvim-cbc1fc974aca2891fe3e50c37e0f9458de3bef79"
 mkdir -p "$AGENTIC_PILOT/project"
 printf 'A small pilot project.\n' > "$AGENTIC_PILOT/project/notes.txt"
 : "${DEEPSEEK_API_KEY:?Set your key securely in the launching environment}"
@@ -136,6 +138,8 @@ Do not share keys, private project contents, or private conversations.
 
 The script downloads the pinned plugin, builds the adapter and existing fake
 provider, loads the example unchanged, and drives the real client's mappings.
+For a local comparison, pass an unpacked plugin directory as the first
+argument. The script skips the download and leaves revision verification to you.
 It uses a clean child environment, isolated state/project, dummy key, localhost
 URL, and a bounded timeout. It retains synthetic `chat.txt`, the preview's
 new file, provider log, and project path in the printed temporary directory.
@@ -147,5 +151,5 @@ provider gained `!history` and `!model` probes; their new assertions were run
 red before adding the probes, then green, including a missing-history control.
 The documentation itself needs no artificial failing product test.
 
-Upstream references: [custom providers](https://github.com/carlos-algms/agentic.nvim/tree/f0bef086b3ed6121d9a18a5a820d071c69f2f0f5#customizing-acp-providers),
-[contribution policy](https://github.com/carlos-algms/agentic.nvim/blob/f0bef086b3ed6121d9a18a5a820d071c69f2f0f5/CONTRIBUTING.md).
+See the upstream [custom provider guide](https://github.com/carlos-algms/agentic.nvim/tree/cbc1fc974aca2891fe3e50c37e0f9458de3bef79#customizing-acp-providers)
+and [contribution policy](https://github.com/carlos-algms/agentic.nvim/blob/cbc1fc974aca2891fe3e50c37e0f9458de3bef79/CONTRIBUTING.md).

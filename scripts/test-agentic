@@ -2,7 +2,7 @@
 # Actual pinned client + unchanged example + localhost fake provider. No live API.
 set -Eeuo pipefail
 cd "$(dirname "$0")/.."
-rev=f0bef086b3ed6121d9a18a5a820d071c69f2f0f5
+rev=cbc1fc974aca2891fe3e50c37e0f9458de3bef79
 work=$(mktemp -d /tmp/acp-agentic-check.XXXXXX)
 provider_pid=
 cleanup() {
@@ -19,12 +19,14 @@ if [ -z "$plugin" ]; then
   curl -fsSL "https://codeload.github.com/carlos-algms/agentic.nvim/tar.gz/$rev" |
     tar -xz -C "$work"
   plugin="$work/agentic.nvim-$rev"
+  printf 'agentic.nvim revision: %s\n' "$rev"
+else
+  printf 'agentic.nvim: caller-supplied source (revision not verified)\n'
 fi
 plugin=$(realpath "$plugin")
 # Resolve version-manager shims before isolating HOME and the environment.
 nvim_bin=$(nvim --headless --noplugin -u NONE -i NONE '+lua io.write(vim.v.progpath)' +qa)
 cargo build --locked -q --bin acp-llm-adapter --example fake_provider
-printf 'agentic.nvim revision: %s\n' "$rev"
 "$nvim_bin" --version
 target/debug/acp-llm-adapter --version
 coproc PROVIDER {
