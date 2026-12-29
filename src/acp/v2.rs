@@ -546,7 +546,7 @@ fn turn_update(
             size,
             cost_micros,
         } => {
-            let mut update = v2::UsageUpdate::new(used, size);
+            let mut update = v2::UsageUpdate::new().used(used).size(size);
             if let Some(micros) = cost_micros {
                 let amount = micros
                     .to_string()
@@ -758,16 +758,29 @@ mod tests {
             Some(v2::SessionUpdate::AgentThoughtChunk(_))
         ));
         assert!(encode(TurnEvent::Admitted { history_index: 0 })?.is_none());
-        let Some(v2::SessionUpdate::UsageUpdate(usage)) = encode(TurnEvent::Usage {
-            used: 10,
-            size: 100,
-            cost_micros: Some(1_500_000),
-        })?
-        else {
-            return Err("usage was not encoded".into());
-        };
-        assert_eq!((usage.used, usage.size), (10, 100));
-        assert_eq!(serde_json::to_value(&usage)?["cost"]["amount"], 1.5);
+        Ok(())
+    }
+
+    #[test]
+    fn usage_updates_send_tokens_and_optional_cost() -> Result<(), Box<dyn std::error::Error>> {
+        let store = crate::test_store();
+        for cost_micros in [Some(1_500_000), None] {
+            let event = TurnEvent::Usage {
+                used: 10,
+                size: 100,
+                cost_micros,
+            };
+            let update = serde_json::to_value(turn_update(&store, "unused", event)?)?;
+            assert_eq!(update["sessionUpdate"], "usage_update");
+            assert_eq!(update["used"], 10);
+            assert_eq!(update["size"], 100);
+            if cost_micros.is_some() {
+                assert_eq!(update["cost"]["amount"], 1.5);
+                assert_eq!(update["cost"]["currency"], "USD");
+            } else {
+                assert!(update.get("cost").is_none());
+            }
+        }
         Ok(())
     }
 
