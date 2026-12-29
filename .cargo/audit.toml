@@ -1,8 +1,9 @@
 [advisories]
 ignore = [
-  # chrono is unmaintained, with no patched release. rmcp 3.11.0, used for MCP
-  # support, requires it even with default features disabled.
-  # Revisit on an rmcp release, by 2026-12-24, or on a new chrono advisory:
-  # daa-qymu tracks https://github.com/modelcontextprotocol/rust-sdk/issues/1469.
+  # chrono is unmaintained, with no patched release. agent-client-protocol-schema
+  # uses serde_with, whose optional chrono dependency remains in Cargo.lock
+  # even with the feature disabled. Recheck daa-qymu on schema or serde_with
+  # updates or a new chrono advisory. Remove this exception once the full
+  # lockfile passes cargo audit --deny warnings without it.
   "RUSTSEC-2026-0543",
 ]
