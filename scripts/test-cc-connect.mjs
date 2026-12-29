@@ -22,8 +22,8 @@ const inbound = [], outbound = [], requests = [];
 let registered = false, callId = 0, messageId = 0, child, fixtureError;
 let logs = '';
 const version = execFileSync(binary, ['--version'], { encoding: 'utf8' }).trim();
-const stable = version.startsWith('cc-connect v1.5.0\n');
-assert(stable || version.startsWith('cc-connect v1.5.2-beta.1\n'), 'Update the pinned-version expectations before checking another release');
+const legacy = version.startsWith('cc-connect v1.5.0\n');
+assert(legacy || version.startsWith('cc-connect v1.5.5\n'), 'Update the pinned-version expectations before checking another release');
 const say = (s) => console.log(s.replaceAll(run, '<disposable>'));
 let step = 'startup';
 const begin = (name) => { step = name; say(`RUN ${name}`); };
@@ -59,7 +59,7 @@ async function handleRequest(req, res) {
     chunk({ tool_calls: [{ index: 0, function: { arguments: args } }] });
     chunk({}, 'tool_calls');
   } else {
-    if (last.content === 'thought-check') chunk({ reasoning_content: 'SYNTHETIC_THOUGHT ' });
+    if (last.content.startsWith('thought-check')) chunk({ reasoning_content: 'SYNTHETIC_THOUGHT ' });
     const reply = last.role === 'tool' ? `TOOL_RESULT ${last.content}` : `ANSWER ${last.content}`;
     for (const text of reply.match(/.{1,24}/gs)) {
       chunk({ content: text });
@@ -78,8 +78,11 @@ const server = createServer((req, res) => {
 await new Promise((done) => server.listen(0, '127.0.0.1', done));
 const base = `http://127.0.0.1:${server.address().port}`;
 const template = await readFile(join(root, 'examples/cc-connect.toml'), 'utf8');
-// Keep the maintained agent configuration intact; replace only the account transport.
+// Keep the agent intact. The local fixture sends more than 20 messages per minute.
 const config = template.split('[[projects.platforms]]')[0] + `
+[rate_limit]
+max_messages = 30
+
 [[projects.platforms]]
 type = "cloud_web"
 [projects.platforms.options]
@@ -168,7 +171,7 @@ try {
   say('PASS /stop cancels a running command; continuation succeeds; no cancelled.txt');
   begin('thought rendering and attachments');
   const thought = await turn('thought-check', 'ANSWER thought-check');
-  assert.equal(thought.includes('SYNTHETIC_THOUGHT'), stable, 'version-specific thought rendering changed');
+  assert.equal(thought.includes('SYNTHETIC_THOUGHT'), legacy, 'version-specific thought rendering changed');
   say(`OBSERVED thinking_messages=false: thought in reply=${thought.includes('SYNTHETIC_THOUGHT')}`);
   await turn('attachment-check', 'ANSWER attachment-check', { files: [{ file_name: 'sample.txt', mime_type: 'text/plain', data: Buffer.from('attached-fixture').toString('base64') }] });
   const attached = requests.at(-1).messages.at(-1).content;
@@ -183,7 +186,8 @@ try {
   say('PASS image attachment becomes local path text; no image/vision input');
   begin('session identity and restore');
   const beforeSwitch = await wire();
-  assert(beforeSwitch.some(r => r.payload?.params?.update?.sessionUpdate === 'agent_thought_chunk'), 'fixture must emit a real ACP thought chunk');
+  const thoughts = records => records.filter(r => r.payload?.params?.update?.sessionUpdate === 'agent_thought_chunk');
+  assert.equal(thoughts(beforeSwitch).length, 1, 'fixture must emit a real ACP thought chunk');
   assert(beforeSwitch.some(r => r.payload?.method === 'initialize' && r.payload.params.protocolVersion === 1));
   assert(beforeSwitch.some(r => r.payload?.method === 'session/set_mode' && r.payload.params.modeId === 'ask'));
   const originalID = beforeSwitch.find(r => r.payload?.method === 'session/prompt').payload.params.sessionId;
@@ -198,14 +202,31 @@ try {
   await waitFor(() => /switched/i.test(textSince(switched)), 'session switch');
   await turn('after-load', 'ANSWER after-load');
   const afterSwitch = await wire();
-  const restoreMethod = afterSwitch.find(r => ['session/load', 'session/resume'].includes(r.payload?.method))?.payload.method;
-  assert(restoreMethod, 'host must attempt load or resume');
+  const restoreMethod = legacy ? 'session/load' : 'session/resume';
+  assert(afterSwitch.some(r => r.payload?.method === restoreMethod && r.payload.params.sessionId === originalID),
+    `host must request ${restoreMethod} for the original session`);
   const loadedPrompt = afterSwitch.find(r => r.payload?.method === 'session/prompt' && r.payload.params.prompt.some(p => p.text === 'after-load'));
   const retained = loadedPrompt.payload.params.sessionId === originalID;
-  assert.equal(retained, !stable, 'version-specific restore behavior changed');
+  assert.equal(retained, !legacy, 'version-specific restore behavior changed');
   say(`OBSERVED /list + /switch: ${restoreMethod}, original ACP session retained=${retained}`);
   const historyRetained = requests.at(-1).messages.some(m => m.role === 'user' && m.content === 'hello-local');
-  assert.equal(historyRetained, retained);
+  assert.equal(historyRetained, !legacy, 'version-specific provider history changed');
+  if (!legacy) {
+    begin('thought display modes');
+    const modes = [['full', 'Quiet mode OFF'], ['compact', 'Compact mode'], ['quiet', 'Quiet mode ON']];
+    for (const [mode, confirmation] of modes) {
+      const start = outbound.length;
+      enqueue(`/quiet ${mode}`);
+      await waitFor(() => textSince(start).includes(confirmation), `${mode} mode`);
+      const prompt = `thought-check-${mode}`;
+      const output = await turn(prompt, `ANSWER ${prompt}`);
+      assert.equal(output.includes('SYNTHETIC_THOUGHT'), mode === 'full', `${mode} thought visibility`);
+      const answers = outbound.slice(start).filter(m => m.type === 'reply' && m.content?.includes(`ANSWER ${prompt}`));
+      assert(answers.length > 0 && answers.every(m => !m.content.includes('SYNTHETIC_THOUGHT')), `${mode} final answer`);
+    }
+    assert.equal(thoughts(await wire()).length, 1 + modes.length, 'expected a thought chunk for each display mode');
+    say('PASS thoughts shown separately in full mode and hidden in compact and quiet modes');
+  }
   const previewCount = outbound.filter(m => m.type === 'preview_start').length;
   assert(previewCount > 0);
   say(`PASS client preview output (${previewCount} starts); platform rendering still requires real Feishu`);

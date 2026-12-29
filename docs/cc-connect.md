@@ -12,17 +12,16 @@ verified. This is an invitation to a small pilot, not a claim of adoption.
 
 ## Versions and observed behavior / 版本与验证结果
 
-Tested 2026-11-06 on Linux x86_64 (kernel `7.2.6+deb13-amd64`), adapter
-`0.10.0`, source `fdf40ac`, default features, built with
+Tested 2026-12-29 on Linux x86_64 (kernel `7.3.4+deb13-amd64`), adapter
+`0.10.4`, source `48be4e8`, default features, built with
 `cargo build --locked --bin acp-llm-adapter`. cc-connect used the upstream
 Linux amd64 release archive, verified against its published SHA-256 checksum.
 
-Use **[cc-connect v1.5.2-beta.1](https://github.com/chenhg5/cc-connect/releases/tag/v1.5.2-beta.1)**
-(`10442325`) for this recipe. The tested archive SHA-256 is
-`cdffb845337df1d7ac46f978feb44e48a7a0e4de223e368a02a1ca67f6be4243`.
-This is a prerelease; the evidence below is limited to this version and scenario.
+Use **[cc-connect v1.5.5](https://github.com/chenhg5/cc-connect/releases/tag/v1.5.5)**
+(`61a3391d`) for this recipe. The tested archive SHA-256 is
+`8fcc5729938167cc1c6fa3c4f97e1d33220f251f8801ab104de01c5d823f114e`.
 
-| Surface / 功能 | v1.5.2-beta.1, local fixture / 本地验证 |
+| Surface / 功能 | v1.5.5, local fixture / 本地验证 |
 | --- | --- |
 | Initialize / 初始化 | ACP v1; `serve --backend deepseek`; local HTTP/SSE provider |
 | Streaming / 流式回复 | ACP text deltas and cc-connect preview messages observed |
@@ -35,17 +34,18 @@ This is a prerelease; the evidence below is limited to this version and scenario
 | Attachments / 附件 | File/image saved locally; ACP receives a text path, not inline content or vision input |
 | Feishu / 飞书 | Prepared configuration only; account interaction still needed |
 
-Stable `v1.5.0` (`17c61062`) passed the tool/cancel checks but exposed thought
-text as an answer and lost the conversation after `/switch` → `session/load`.
-Both failures were reproduced before selecting the beta. See
-[upstream thought report #1940](https://github.com/chenhg5/cc-connect/issues/1940)
-and the pinned [restore implementation](https://github.com/chenhg5/cc-connect/blob/10442325984a4e228222dec3532cab8c31f7caaa/agent/acp/session.go).
-The adapter does not fix these host behaviors. Long-history restoration was
-not tested; do not infer it from the short scenario.
+We reproduced two failures on `v1.5.0` (`17c61062`). It showed thoughts in
+answers and lost the conversation after `/switch`. Stable `v1.5.5` includes
+the upstream fixes for [thoughts](https://github.com/chenhg5/cc-connect/pull/1997)
+and [session restore](https://github.com/chenhg5/cc-connect/pull/2040).
+We checked a short conversation only. On `v1.5.5`, **`/quiet full` turns
+thought display back on** in a separate message. Both `/quiet compact` and
+`/quiet quiet` hide thoughts and keep the answer visible.
 
-稳定版 `v1.5.0` 的工具与取消测试通过，但关闭思考显示仍会泄露到答案，切换会话后
-也会丢失上下文。因此本配方固定使用上述 beta；没有修改适配器来绕过客户端行为。
-只验证了短对话恢复，未验证长历史。
+在 `v1.5.0` 上复现了两个问题：关闭思考显示后，思考内容仍会出现在答案中，切换会话后
+也会丢失上下文。稳定版 `v1.5.5` 已包含上游修复。本次只验证了短对话恢复。
+**`/quiet full` 会重新开启思考显示**，思考内容单独发送。
+`/quiet compact` 和 `/quiet quiet` 均隐藏思考内容并保留答案。
 
 ## English: first Feishu task
 
@@ -54,7 +54,7 @@ not tested; do not infer it from the short scenario.
    also documented). Put `$HOME/.local/bin` on `PATH`. No native cc-connect backend is needed:
    the maintained example uses `type = "acp"`.
 2. Configure an enterprise Feishu bot using cc-connect's
-   [Feishu guide](https://github.com/chenhg5/cc-connect/blob/10442325984a4e228222dec3532cab8c31f7caaa/docs/feishu.md).
+   [Feishu guide](https://github.com/chenhg5/cc-connect/blob/61a3391dfa21fcdce5f60ab21329e6fcdfab5fdb/docs/feishu.md).
    Use its account/platform setup sections; our ACP example replaces its Claude
    Code agent configuration, so Claude Code is not required for this recipe.
    Publish it for your pilot user and enable its documented message events,
@@ -116,7 +116,7 @@ private conversations or project contents.
 1. 安装上面固定版本的 cc-connect 和[已验证的 Linux x86_64 适配器二进制](installation.md)，
    将 `$HOME/.local/bin` 加入 `PATH`；不需要 Rust、Python 或 Node 运行时，仍可选择 Cargo 安装。
    在适配器源码目录中执行上面的命令块以使用配置示例。配置通过通用 `type = "acp"` 启动，无需新增原生后端。
-2. 按[飞书指南](https://github.com/chenhg5/cc-connect/blob/10442325984a4e228222dec3532cab8c31f7caaa/docs/feishu.md)
+2. 按[飞书指南](https://github.com/chenhg5/cc-connect/blob/61a3391dfa21fcdce5f60ab21329e6fcdfab5fdb/docs/feishu.md)
    创建并发布机器人，配置消息权限、事件订阅及长连接，把试用用户加入可用范围。
    只需参考账号及平台设置部分；以本配方的 ACP 配置替换其中的 Claude Code 配置，
    无需安装 Claude Code。
@@ -152,19 +152,18 @@ From the checkout:
 
 ```sh
 cargo build --locked --bin acp-llm-adapter
-node scripts/test-cc-connect.mjs /absolute/path/to/cc-connect-v1.5.2-beta.1-linux-amd64
+node scripts/test-cc-connect.mjs /absolute/path/to/cc-connect-v1.5.5-linux-amd64
 ```
 
 The script consumes the **unchanged agent section** of the maintained TOML and
-replaces only the Feishu transport with a loopback `cloud_web` fixture. It supplies
+replaces Feishu with a loopback `cloud_web` fixture. The fixture raises its
+message limit to 30 per minute to cover the display controls. It supplies
 a dummy key and local model/base URL in a clean child environment. It asserts
 file effects, permissions, ACP mode, cancellation, thoughts and restored history.
 It owns/reaps cc-connect and retains synthetic evidence in a printed temporary
 directory. No live provider or chat account is called. It also accepts `v1.5.0`
-and asserts its known failures as characterization evidence, not as a passing
-pilot configuration. No adapter runtime code changed; no artificial red test
-was needed for the documentation.
+as a comparison and expects both known failures on that version.
 
 脚本直接使用同一 TOML 的 agent 配置，仅将飞书替换为本地聊天夹具，使用假密钥及本地
 模型服务。它不会调用真实模型或聊天账号，保留模拟证据，并结束自己启动的进程。
-稳定版的已知失败只是对照证据，不能当作试用成功。
+本地夹具将消息上限调至每分钟 30 条以测试显示模式。`v1.5.0` 仅用于复现已知问题。

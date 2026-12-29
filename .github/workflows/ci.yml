@@ -195,9 +195,9 @@ jobs:
       - name: Download and verify pinned cc-connect
         run: |
           archive="$RUNNER_TEMP/cc-connect.tar.gz"
-          curl -fsSL https://github.com/chenhg5/cc-connect/releases/download/v1.5.2-beta.1/cc-connect-v1.5.2-beta.1-linux-amd64.tar.gz -o "$archive"
-          printf '%s  %s\n' cdffb845337df1d7ac46f978feb44e48a7a0e4de223e368a02a1ca67f6be4243 "$archive" | sha256sum --check
+          curl -fsSL https://github.com/chenhg5/cc-connect/releases/download/v1.5.5/cc-connect-v1.5.5-linux-amd64.tar.gz -o "$archive"
+          printf '%s  %s\n' 8fcc5729938167cc1c6fa3c4f97e1d33220f251f8801ab104de01c5d823f114e "$archive" | sha256sum --check
           tar -xzf "$archive" -C "$RUNNER_TEMP"
 
       - name: Run cc-connect against local fake services
-        run: node scripts/test-cc-connect.mjs "$RUNNER_TEMP/cc-connect-v1.5.2-beta.1-linux-amd64"
+        run: node scripts/test-cc-connect.mjs "$RUNNER_TEMP/cc-connect-v1.5.5-linux-amd64"
