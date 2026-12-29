@@ -785,32 +785,41 @@ async fn run_command_tool_executes_in_session_cwd_after_permission()
         additional_directories: Vec::new(),
         client_capabilities: None,
     };
-    let requester = FakePermissionRequester::new(vec![RequestPermissionResponse::new(
-        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
-            PERMISSION_ALLOW_ONCE_OPTION_ID,
-        )),
-    )]);
-    let call = ChatToolCall::new(
-        "command-call",
-        "run_command",
-        serde_json::json!({ "command": "printf shell-ok" }).to_string(),
-    );
-
-    let result = run_command_tool_execution(
-        &store,
-        &call,
-        &context,
-        Some(&requester),
-        None,
-        None,
-        &CancellationToken::new(),
-    )
-    .await;
-
-    assert!(result.success);
-    assert!(result.content.contains("stdout:"));
-    assert!(result.content.contains("shell-ok"));
-    assert_eq!(result.raw_output["exit_code"], serde_json::json!(0));
+    for (command, code, status) in [
+        ("printf shell-ok", Some(0), "0"),
+        ("printf shell-ok; exit 1", Some(1), "1"),
+        #[cfg(unix)]
+        ("printf shell-ok; kill -TERM $$", None, "signal"),
+    ] {
+        let requester = FakePermissionRequester::new(vec![RequestPermissionResponse::new(
+            RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+                PERMISSION_ALLOW_ONCE_OPTION_ID,
+            )),
+        )]);
+        let call = ChatToolCall::new(
+            "command-call",
+            "run_command",
+            serde_json::json!({ "command": command }).to_string(),
+        );
+        let result = run_command_tool_execution(
+            &store,
+            &call,
+            &context,
+            Some(&requester),
+            None,
+            None,
+            &CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(result.success, code == Some(0));
+        assert_eq!(result.raw_output["exit_code"], serde_json::json!(code));
+        assert!(
+            result
+                .content_for_model()
+                .starts_with(&format!("command exited with status {status}\n"))
+        );
+        assert!(result.content.contains("stdout:\nshell-ok"));
+    }
 
     Ok(())
 }
@@ -988,26 +997,27 @@ async fn registry_and_tool_execution_helpers_cover_error_branches()
 
 #[test]
 fn render_command_output_includes_stderr_and_exit_code() {
-    let output = render_command_output("stdout_line\n", "stderr_line\n", Some(1));
+    let output = render_command_output("stdout_line\n", "stderr_line\n", "1");
+    assert!(output.starts_with("command exited with status 1\n"));
     assert!(output.contains("stdout:\nstdout_line"));
     assert!(output.contains("stderr:\nstderr_line"));
 }
 
 #[test]
 fn render_command_output_adds_newline_when_stdout_missing_trailing() {
-    let output = render_command_output("out", "", Some(0));
-    assert_eq!(output, "stdout:\nout\n");
+    let output = render_command_output("out", "", "0");
+    assert_eq!(output, "command exited with status 0\nstdout:\nout\n");
 }
 
 #[test]
 fn render_command_output_empty_uses_signal_label() {
-    let output = render_command_output("", "", None);
+    let output = render_command_output("", "", "signal");
     assert!(output.contains("command exited with status signal"));
 }
 
 #[test]
 fn render_command_output_empty_uses_numeric_exit_code() {
-    let output = render_command_output("", "", Some(42));
+    let output = render_command_output("", "", "42");
     assert!(output.contains("command exited with status 42"));
 }
 
@@ -1206,7 +1216,7 @@ async fn grep_tool_execution_invalid_regex() -> Result<(), agent_client_protocol
 
 #[test]
 fn render_command_output_adds_newline_to_stderr() {
-    let output = render_command_output("", "err", Some(2));
+    let output = render_command_output("", "err", "2");
     assert!(output.contains("stderr:\nerr\n"));
 }
 
@@ -1545,6 +1555,48 @@ async fn run_command_via_terminal_success_path() {
 
     assert!(result.success);
     assert!(result.content.contains("command output"));
+    assert!(
+        result
+            .content_for_model()
+            .starts_with("command exited with status 0\n")
+    );
+}
+
+#[test_log::test(tokio::test)]
+async fn run_command_via_terminal_preserves_status_before_truncation() {
+    for (exit_code, status) in [
+        (Some(1), "1"),
+        (Some(u32::MAX), "4294967295"),
+        (None, "unknown"),
+    ] {
+        let terminal = FakeTerminalRequester {
+            terminal_id: "term-1".to_string(),
+            output: "X".repeat(COMMAND_OUTPUT_LIMIT + 1),
+            exit_code,
+            truncated: false,
+            create_error: None,
+            wait_error: None,
+            output_error: None,
+            release_error: None,
+        };
+        let result = run_command_via_terminal(
+            "terminal-test",
+            "terminal-call",
+            std::path::Path::new("/tmp"),
+            "fixture",
+            Some(&terminal),
+            None,
+            &CancellationToken::new(),
+        )
+        .await;
+        assert!(!result.success);
+        assert_eq!(result.raw_output["truncated"], true);
+        assert!(
+            result
+                .content_for_model()
+                .starts_with(&format!("command exited with status {status}\nstdout:\nX"))
+        );
+    }
 }
 
 #[test_log::test(tokio::test)]

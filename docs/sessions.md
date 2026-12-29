@@ -23,6 +23,12 @@ prompt that cannot fit is rejected with `current prompt exceeds request size lim
 before provider work or history changes; its text is never silently dropped or
 truncated. A subsequent smaller prompt can proceed normally.
 
+After tools run, the next request must include the latest batch of calls and
+results. If that batch cannot fit with the instruction and prompt, the adapter
+saves it and stops the turn before sending another request. **The tools may
+already have made changes.** Check their results before asking again. On a
+new prompt, older batches can be omitted from the request as usual.
+
 - `ask`
 - `accept-edits`
 - `plan`
@@ -46,6 +52,12 @@ Load and resume retain those settings without requiring another prompt first.
 A failed save reports a storage error and leaves the previous settings intact.
 Selected-content helpers remain ephemeral and retain their immutable limits.
 
+If the session changes while load or resume connects to MCP servers, the
+adapter stops waiting for setup and rejects the stale restore before replay.
+This can happen when you send a prompt, change settings, clear history,
+close or delete the session, or start a second restore. Retry only if the
+session still exists.
+
 Both ACP v1 load/resume and v2 resume take MCP servers and additional directory
 roots from the current request. Omitted servers and roots are not restored from
 the previous session. MCP connection settings, including credentials, are not
@@ -55,10 +67,15 @@ to the owner; loaded session directories, metadata, and history are also restric
 
 ## Replaying tools
 
-Tool execution outcomes are stored alongside their results, but are not sent
-to the provider. ACP v1 load and v2 replay preserve `completed` for successful
+The adapter stores a success flag for replay and sends the result text to
+the provider. ACP v1 load and v2 replay preserve `completed` for successful
 tools and `failed` for unsuccessful or cancelled tools. A reused tool-call ID
 is resolved within its own assistant turn, not against an earlier result.
+
+Only a provider response that finishes with `tool_calls` can start tools.
+If the provider hits its token limit or refuses a response, the adapter
+keeps any visible answer and discards the unfinished calls. You can reload
+the session and continue.
 
 Tool history without a recorded outcome cannot be replayed. Loading it for
 replay returns an error before restoring the session or emitting transcript

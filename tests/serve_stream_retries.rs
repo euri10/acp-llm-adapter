@@ -404,6 +404,70 @@ async fn selected_content_redirect_cannot_send_a_second_post() -> Result<(), Box
 }
 
 #[test_log::test(tokio::test)]
+async fn interrupted_tool_calls_leave_replayable_history() -> Result<(), Box<dyn Error>> {
+    let call = json!({"index":0,"id":"unfinished","function":{
+        "name":"run_command","arguments":r#"{"command":"printf unexpected"}"#}});
+    for (finish, stop, fragment) in [
+        ("length", "max_tokens", call.clone()),
+        ("content_filter", "refusal", call),
+        ("length", "max_tokens", json!({"index":0,"id":"unfinished"})),
+    ] {
+        let chunk = json!({"choices":[{"delta":{
+            "content":"partial answer","tool_calls":[fragment]
+        },"finish_reason":finish}]});
+        let (url, posts, mut server) = replay_provider(
+            FirstReply::Drop(format!("data: {chunk}\n\ndata: [DONE]\n\n")),
+            true,
+        )
+        .await?;
+        let root = std::env::temp_dir().join(format!("acp-truncated-{}", uuid::Uuid::new_v4()));
+        let mut serve = Serve::start_with(
+            serve_command(&url, &root),
+            json!({"cwd":"/tmp","mcpServers":[]}),
+        )
+        .await?;
+        let prompt =
+            json!({"sessionId":serve.session_id(),"prompt":[{"type":"text","text":"hello"}]});
+        let response = serve.request("session/prompt", &prompt).await?;
+        assert_eq!(
+            response.pointer("/result/stopReason"),
+            Some(&json!(stop)),
+            "{response}"
+        );
+        assert_eq!(posts.load(Ordering::SeqCst), 1);
+        assert!(
+            serve
+                .position_of_method("session/request_permission")
+                .is_none()
+        );
+        assert!(serve.updates("tool_call").is_empty());
+
+        serve.received.clear();
+        let loaded = serve
+            .request(
+                "session/load",
+                &json!({
+                    "sessionId":serve.session_id(),"cwd":"/tmp","mcpServers":[]
+                }),
+            )
+            .await?;
+        assert!(loaded.get("result").is_some(), "{finish}: {loaded}");
+        assert!(serve.updates("tool_call").is_empty());
+        assert!(serve.updates("agent_message_chunk").iter().any(|message| {
+            message.pointer("/content/text").and_then(Value::as_str) == Some("partial answer")
+        }));
+        let next = serve.request("session/prompt", &prompt).await?;
+        assert_eq!(next.pointer("/result/stopReason"), Some(&json!("end_turn")));
+        assert_eq!(posts.load(Ordering::SeqCst), 2);
+        serve.disconnect();
+        assert!(serve.wait(Duration::from_secs(5)).await?.success());
+        server.shutdown().await;
+        std::fs::remove_dir_all(root)?;
+    }
+    Ok(())
+}
+
+#[test_log::test(tokio::test)]
 async fn cancelling_fragmented_tool_stream_returns_cancelled_and_recovers()
 -> Result<(), Box<dyn Error>> {
     for fragment in [

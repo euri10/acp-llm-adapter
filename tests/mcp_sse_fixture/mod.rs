@@ -26,6 +26,7 @@ pub(crate) enum Behavior {
     MissingEndpoint,
     SilentInitialize,
     SilentToolsList,
+    AmbiguousTools,
     MalformedMessage,
     RedirectPost,
     RedirectGet,
@@ -179,6 +180,12 @@ async fn messages(
         Some("initialize") => json!({
             "protocolVersion": "2024-11-05", "capabilities": {"tools": {}},
             "serverInfo": {"name": "legacy-fixture", "version": "1"}
+        }),
+        Some("tools/list") if matches!(state.behavior, Behavior::AmbiguousTools) => json!({
+            "tools": [
+                {"name": "read-file", "inputSchema": {"type": "object"}},
+                {"name": "read_file", "inputSchema": {"type": "object"}}
+            ]
         }),
         Some("tools/list") => json!({"tools": [{"name": "echo", "description": "Echo text",
             "inputSchema": {"type": "object", "properties": {"message": {"type": "string"}},

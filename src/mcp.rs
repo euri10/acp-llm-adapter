@@ -1,6 +1,6 @@
 //! MCP session startup, tool mapping, and invocation helpers.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use acp_llm_adapter::llm::{ToolCall as ChatToolCall, ToolDefinition};
@@ -224,25 +224,34 @@ pub(crate) fn mcp_tool_result_text(content: &[McpContent]) -> String {
 ///
 /// # Errors
 ///
-/// Returns an ACP error when a server transport is unsupported, transport
-/// configuration is invalid, initialization fails, or the server cannot be
-/// queried for tools.
+/// Returns an error for unsupported transports, invalid configuration,
+/// initialization or discovery failures, or duplicate model-visible tool names.
 pub(crate) async fn connect_mcp_sessions(
     servers: &[McpServer],
 ) -> Result<Vec<McpSession>, AdapterError> {
     let mut sessions = Vec::new();
+    let mut exposed_names = HashSet::new();
 
     for server in servers {
-        match server {
-            McpServer::Stdio(stdio) => sessions.push(connect_mcp_stdio_session(stdio).await?),
-            McpServer::Http(http) => sessions.push(connect_mcp_http_session(http).await?),
-            McpServer::Sse(sse) => sessions.push(connect_mcp_sse_session(sse).await?),
+        let session = match server {
+            McpServer::Stdio(stdio) => connect_mcp_stdio_session(stdio).await?,
+            McpServer::Http(http) => connect_mcp_http_session(http).await?,
+            McpServer::Sse(sse) => connect_mcp_sse_session(sse).await?,
             _ => {
                 return Err(AdapterError::InvalidParams(
                     "unsupported MCP server transport".to_string(),
                 ));
             }
+        };
+        for tool in &session.tools {
+            if !exposed_names.insert(tool.exposed_name.clone()) {
+                return Err(AdapterError::InvalidParams(format!(
+                    "ambiguous MCP tool name: {}",
+                    tool.exposed_name
+                )));
+            }
         }
+        sessions.push(session);
     }
 
     Ok(sessions)

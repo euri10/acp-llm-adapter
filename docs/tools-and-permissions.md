@@ -33,6 +33,11 @@ call and returns `cancelled`. A pending editor-backed file read does not keep th
 turn active after cancellation: its late reply is ignored and the session can
 accept another prompt.
 
+For local and editor terminals, `run_command` puts the exit status before
+stdout and stderr so the model sees it even when output is truncated. A
+signal is reported as `signal`. If the editor supplies neither an exit code
+nor a signal, the status is `unknown` and the command counts as failed.
+
 Editor-backed terminal creation, exit waits, and output waits are cancellable.
 Kill and release each have a one-second response deadline; release is attempted
 even if kill fails. A cancelled creation request remains owned by the ACP
@@ -85,6 +90,12 @@ batch is refused, and the approved mode applies to the next provider request.
 Calls that were not advertised in the provider request are always refused.
 
 ## MCP tools
+
+Each tool needs a unique name after the adapter combines and normalizes its
+server and tool names. For example, `read-file` and `read_file` on the same
+server both become `read_file`. If two names collide, session creation or
+restore fails with `ambiguous MCP tool name`. Rename one of the servers or
+tools and retry. A failed restore leaves the existing session in place.
 
 MCP tools are external executors and use the same Execute permission policy as shell commands: `ask` and `accept-edits` request editor approval, while `yolo` auto-approves. Explicit “allow always” and “reject always” decisions apply to that tool name for the current session; a remembered rejection takes precedence over `yolo`. Restoring a session starts with fresh permission decisions. Plan mode and selected-content sessions prohibit MCP execution even with a remembered approval.
 

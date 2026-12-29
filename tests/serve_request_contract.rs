@@ -124,7 +124,11 @@ async fn capture_request(
         .get("messages")
         .and_then(Value::as_array)
         .and_then(|messages| messages.last());
-    let tool = last.and_then(|message| message.get("content")) == Some(&json!("use tool"));
+    let text = last
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_str);
+    let large_write = text == Some("large write");
+    let tool = large_write || text == Some("use tool");
     sender
         .send(request)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -132,8 +136,16 @@ async fn capture_request(
         return Err(StatusCode::BAD_REQUEST);
     }
     let chunk = if tool {
+        let (name, arguments) = if large_write {
+            (
+                "write_file",
+                json!({"path":"out.txt","content":"x".repeat(300_000)}),
+            )
+        } else {
+            ("run_command", json!({"command":"printf fixture"}))
+        };
         json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"fixture-tool",
-            "function":{"name":"run_command","arguments":"{\"command\":\"printf fixture\"}"}}]},
+            "function":{"name":name,"arguments":arguments.to_string()}}]},
             "finish_reason":"tool_calls"}]})
     } else {
         json!({"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]})
@@ -238,6 +250,91 @@ async fn idle_settings_storage_failure_preserves_acknowledged_options() -> Resul
     assert!(request.get("max_tokens").is_none());
     serve.disconnect();
     assert!(serve.wait(Duration::from_secs(5)).await?.success());
+    Ok(())
+}
+
+#[test_log::test(tokio::test)]
+async fn oversized_tool_round_stops_after_one_write_and_remains_resumable()
+-> Result<(), Box<dyn Error>> {
+    let mut fixture = Fixture::new().await?;
+    let mut serve = fixture.start(false, "deepseek-v4-pro").await?;
+    let session = serve.session_id().to_owned();
+    let id = serve.start_prompt("large write").await?;
+    let limit = Duration::from_secs(5);
+    let Stopped::Permission(permission) = serve
+        .pump_with_permission(limit, Some(id), || false, None)
+        .await?
+    else {
+        return Err("expected approval for write".into());
+    };
+    serve
+        .select_permission(permission.get("id").ok_or("missing id")?, "allow_once")
+        .await?;
+    let stopped = serve
+        .pump_with_permission(limit, Some(id), || false, None)
+        .await?;
+    let written = std::fs::read_to_string(fixture.root.join("out.txt"))?;
+    assert!(written == "x".repeat(300_000));
+    fixture.request().await?;
+    assert!(
+        matches!(
+            fixture.requests.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ),
+        "provider was called again without the completed write"
+    );
+    let Stopped::Response(response) = stopped else {
+        return Err("expected the prompt to stop after one write".into());
+    };
+    assert_eq!(response.pointer("/error/code"), Some(&json!(-32600)));
+    assert_eq!(
+        response.pointer("/error/data"),
+        Some(&json!(
+            "The latest tool calls and results exceed the request size limit. No further model request was sent."
+        ))
+    );
+    assert_eq!(serve.updates("tool_call").len(), 1);
+    assert!(serve.position_of_status("completed").is_some());
+    serve.disconnect();
+    assert!(serve.wait(limit).await?.success());
+
+    let history = std::fs::read_to_string(
+        fixture
+            .root
+            .join("acp-llm-adapter/sessions")
+            .join(&session)
+            .join("history.jsonl"),
+    )?;
+    let messages = history
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    let [_, call, result] = messages.as_slice() else {
+        return Err("expected one persisted call and result after the prompt".into());
+    };
+    let arguments = call
+        .pointer("/tool_calls/0/arguments")
+        .and_then(Value::as_str)
+        .ok_or("missing saved arguments")?;
+    let saved: Value = serde_json::from_str(arguments)?;
+    assert!(saved.get("content").and_then(Value::as_str) == Some(written.as_str()));
+    assert_eq!(result.get("tool_call_id"), Some(&json!("fixture-tool")));
+    assert_eq!(result.get("tool_success"), Some(&json!(true)));
+
+    let mut serve = fixture.start(false, "deepseek-v4-pro").await?;
+    let restored = serve
+        .request(
+            "session/resume",
+            &json!({"sessionId":session,"cwd":fixture.root,"mcpServers":[]}),
+        )
+        .await?;
+    assert!(restored.get("result").is_some());
+    prompt(&mut serve, &session, "continue after write").await?;
+    let request = fixture.request().await?.to_string();
+    assert!(request.contains("continue after write"));
+    assert!(!request.contains("fixture-tool"));
+    serve.disconnect();
+    assert!(serve.wait(limit).await?.success());
     Ok(())
 }
 

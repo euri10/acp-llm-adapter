@@ -3474,13 +3474,13 @@ fn filter_messages_by_size_returns_unchanged_when_under_budget() -> Result<(), A
 }
 
 #[test_log::test(tokio::test)]
-async fn provider_request_drops_oversized_tool_arguments_with_their_results()
+async fn provider_request_drops_oversized_historical_tool_arguments_with_their_results()
 -> Result<(), AdapterError> {
     for argument_bytes in [1024, 300_000] {
         let client = FakeLlmClient::new(vec![Ok(StreamEvent::Finished(FinishReason::EndTurn))]);
         let messages = vec![
             ChatMessage::system("instruction"),
-            ChatMessage::user("CURRENT-PROMPT"),
+            ChatMessage::user("write a file"),
             ChatMessage::assistant_with_tool_calls(
                 "",
                 vec![ChatToolCall::new(
@@ -3491,6 +3491,7 @@ async fn provider_request_drops_oversized_tool_arguments_with_their_results()
                 )],
             ),
             ChatMessage::tool_result("call", "saved", true),
+            ChatMessage::user("CURRENT-PROMPT"),
         ];
         super::stream_model_turn(
             StreamContext {
@@ -3523,7 +3524,7 @@ async fn provider_request_drops_oversized_tool_arguments_with_their_results()
         assert_eq!(sent.first(), messages.first());
         assert!(
             sent.iter()
-                .any(|message| message.content() == "CURRENT-PROMPT")
+                .any(|message| message.content().ends_with("CURRENT-PROMPT"))
         );
         if argument_bytes < super::MAX_MESSAGE_BYTES {
             assert_eq!(sent, messages);
@@ -3540,8 +3541,7 @@ async fn provider_request_drops_oversized_tool_arguments_with_their_results()
 }
 
 #[test]
-fn size_filter_reserves_current_prompt_before_more_recent_tool_history() -> Result<(), AdapterError>
-{
+fn size_filter_requires_both_current_prompt_and_latest_tool_round() -> Result<(), AdapterError> {
     let system = ChatMessage::system("instruction");
     let prompt = ChatMessage::user("CURRENT-USER-PROMPT");
     let call =
@@ -3551,25 +3551,31 @@ fn size_filter_reserves_current_prompt_before_more_recent_tool_history() -> Resu
         .into_iter()
         .map(super::estimate_message_size)
         .sum();
-    let filtered =
-        super::filter_messages_by_size(&[system.clone(), prompt.clone(), call, result], budget)?;
-    assert_eq!(filtered, vec![system, prompt]);
+    let messages = [system, prompt, call, result];
+    assert!(matches!(
+        super::filter_messages_by_size(&messages, budget),
+        Err(AdapterError::InvalidRequest(_))
+    ));
+    let exact = messages.iter().map(super::estimate_message_size).sum();
+    assert_eq!(super::filter_messages_by_size(&messages, exact)?, messages);
     Ok(())
 }
 
 #[test]
 fn reasoning_counts_toward_the_size_budget_and_keeps_tool_pairs_whole() -> Result<(), AdapterError>
 {
-    let first = ChatMessage::user("first");
     let assistant =
         ChatMessage::assistant_with_tool_calls("", vec![ChatToolCall::new("call", "echo", "{}")])
             .with_reasoning_content("x".repeat(1000));
     let messages = vec![
-        first.clone(),
+        ChatMessage::user("first"),
         assistant,
         ChatMessage::tool_result("call", "done", true),
     ];
-    assert_eq!(super::filter_messages_by_size(&messages, 500)?, vec![first]);
+    assert!(matches!(
+        super::filter_messages_by_size(&messages, 500),
+        Err(AdapterError::InvalidRequest(_))
+    ));
     assert_eq!(super::filter_messages_by_size(&messages, 2000)?, messages);
     Ok(())
 }
@@ -3620,16 +3626,18 @@ fn filter_messages_by_size_drops_oversized_tool_call_unit_as_a_whole() -> Result
         vec![ChatToolCall::new("call-1", "read_file", r#"{"path":"a"}"#)],
     );
     let tool_result = ChatMessage::tool_result("call-1", "x".repeat(2_000), true);
+    let current = ChatMessage::user("continue");
     let messages = vec![
         first.clone(),
         older_small.clone(),
         assistant_call,
         tool_result,
+        current.clone(),
     ];
 
     let filtered = super::filter_messages_by_size(&messages, 200)?;
 
-    assert_eq!(filtered, vec![first, older_small]);
+    assert_eq!(filtered, vec![first, older_small, current]);
     assert!(filtered.iter().all(|m| m.tool_calls().is_empty()));
     assert!(filtered.iter().all(|m| m.role() != MessageRole::Tool));
     Ok(())

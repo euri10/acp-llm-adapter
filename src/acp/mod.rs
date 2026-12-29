@@ -495,11 +495,11 @@ async fn restore_persisted_session(
     v2: bool,
 ) -> Result<(SessionId, Vec<ChatMessage>), agent_client_protocol::Error> {
     validate_session_paths(setup)?;
-    let mut persisted = {
+    let (mut persisted, restore) = {
         let store = store.clone();
         let id = requested_session_id.0.to_string();
         let cwd = setup.cwd.clone();
-        blocking::unblock(move || store.load_persisted_record_for_restore(&id, &cwd))
+        blocking::unblock(move || store.begin_restore(&id, &cwd))
             .await
             .map_err(|error| match error {
                 AdapterError::SessionPersistence(
@@ -529,7 +529,13 @@ async fn restore_persisted_session(
         .meta
         .additional_directories
         .clone_from(&setup.additional_directories);
-    let mcp_sessions = connect_mcp_sessions(&setup.mcp_servers).await?;
+    // Drop stalled setup as soon as the snapshot becomes stale. Publication
+    // still checks under the store lock if completion races invalidation.
+    let mcp_sessions = tokio::select! {
+        biased;
+        error = restore.invalidated() => return Err(error.into()),
+        sessions = connect_mcp_sessions(&setup.mcp_servers) => sessions?,
+    };
     let history = persisted.history;
     let reasoning_effort = persisted
         .meta
@@ -549,8 +555,7 @@ async fn restore_persisted_session(
         .clone()
         .unwrap_or_else(crate::iso_timestamp_now);
 
-    store.insert_session_with_resources(
-        session_id.0.to_string(),
+    restore.publish(
         SessionRecord {
             selected_content: None,
             selected_content_used: false,

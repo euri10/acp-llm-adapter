@@ -130,8 +130,8 @@ pub(crate) struct StreamContext<'a> {
 ///
 /// The provider API enforces a request size limit (e.g. ~1MB for CloudFront-backed endpoints).
 /// The first message (the ordinary system instruction) and the current user
-/// prompt are mandatory. Remaining space goes to the most recent tool-call units
-/// that fit. Oversized historical units never block smaller, older messages.
+/// prompt are mandatory, as is the latest tool round on a follow-up.
+/// Oversized historical units never block smaller, older messages.
 ///
 /// # Arguments
 ///
@@ -166,11 +166,14 @@ fn filter_messages_by_size(
         return Ok(messages.to_vec());
     }
 
-    Ok(filter_messages_truncate(messages, max_bytes))
+    filter_messages_truncate(messages, max_bytes)
 }
 
 #[allow(clippy::indexing_slicing)]
-fn filter_messages_truncate(messages: &[ChatMessage], max_bytes: usize) -> Vec<ChatMessage> {
+fn filter_messages_truncate(
+    messages: &[ChatMessage],
+    max_bytes: usize,
+) -> Result<Vec<ChatMessage>, AdapterError> {
     // Keep the first message (the oldest message in the session) unconditionally,
     // then fill the remaining budget with the most recent tool-call units that fit.
     let mut filtered = Vec::new();
@@ -206,6 +209,17 @@ fn filter_messages_truncate(messages: &[ChatMessage], max_bytes: usize) -> Vec<C
         }
         let group_size: usize = group.iter().map(estimate_message_size).sum();
         if group_size > budget {
+            // Only a follow-up ends in tool results. Dropping that round could
+            // repeat a completed operation. A new user prompt makes it history.
+            if index + 1 == groups.len()
+                && group
+                    .last()
+                    .is_some_and(|msg| msg.role() == MessageRole::Tool)
+            {
+                return Err(AdapterError::InvalidRequest(
+                    "The latest tool calls and results exceed the request size limit. No further model request was sent.".into(),
+                ));
+            }
             continue;
         }
         budget = budget.saturating_sub(group_size);
@@ -219,7 +233,7 @@ fn filter_messages_truncate(messages: &[ChatMessage], max_bytes: usize) -> Vec<C
     // Validate tool result messages: only keep tool results if the corresponding
     // tool call is present in the filtered messages. This prevents orphaned tool
     // results from causing 400 Bad Request errors from the LLM API.
-    validate_tool_results(&filtered)
+    Ok(validate_tool_results(&filtered))
 }
 
 /// Group messages so an assistant message requesting tool calls stays with
@@ -621,7 +635,7 @@ async fn run_prompt_turn(
             None => assistant_message,
         });
 
-        if !matches!(turn.finish_reason, FinishReason::ToolCalls) || turn.tool_calls.is_empty() {
+        if turn.tool_calls.is_empty() {
             stop_reason = turn.stop_reason;
             // Persist before exiting — this is the final assistant answer.
             env.store
@@ -942,12 +956,14 @@ pub(crate) async fn stream_model_turn(
         }
     }
 
-    let tool_calls = if stop_reason == StopReason::Cancelled {
-        // Cancellation can interrupt any metadata or argument fragment; these
-        // pending calls are abandoned, not completed provider output.
-        Vec::new()
-    } else {
+    // Only a tool_calls finish commits the fragments to execution and history.
+    // Even a well-formed call on a truncated or refused turn has no result to replay.
+    let tool_calls = if stop_reason != StopReason::Cancelled
+        && matches!(finish_reason, FinishReason::ToolCalls)
+    {
         tool_calls.finish()?
+    } else {
+        Vec::new()
     };
 
     // Send usage update if available
@@ -972,7 +988,6 @@ pub(crate) async fn stream_model_turn(
                     assistant_text,
                     reasoning_content,
                     tool_calls,
-                    finish_reason,
                     stop_reason,
                 });
             };
@@ -999,7 +1014,6 @@ pub(crate) async fn stream_model_turn(
         assistant_text,
         reasoning_content,
         tool_calls,
-        finish_reason,
         stop_reason,
     })
 }
@@ -1013,8 +1027,6 @@ pub(crate) struct ModelTurn {
     pub(crate) reasoning_content: Option<String>,
     /// Fully assembled tool calls emitted by the model.
     pub(crate) tool_calls: Vec<ChatToolCall>,
-    /// Raw finish reason reported by the LLM.
-    pub(crate) finish_reason: FinishReason,
     /// Domain reason for stopping this turn.
     pub(crate) stop_reason: StopReason,
 }

@@ -18,7 +18,7 @@ use acp_llm_adapter::llm::{ChatConfig, ChatError, ModelCatalog};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use tokio_util::sync::CancellationToken;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{ReasoningEffort, SessionBehavior};
 
@@ -40,6 +40,8 @@ pub(crate) struct AdapterState {
     resources: HashMap<String, SessionResources>,
     /// Removed sessions still own their prompt until cancellation cleanup ends.
     retired_turns: HashMap<String, CancellationToken>,
+    /// Dropping or replacing the entry interrupts the snapshot's MCP setup.
+    pending_restores: HashMap<String, DropGuard>,
 }
 
 impl AdapterState {
@@ -56,6 +58,7 @@ impl AdapterState {
             sessions: HashMap::new(),
             resources: HashMap::new(),
             retired_turns: HashMap::new(),
+            pending_restores: HashMap::new(),
         }
     }
 
@@ -80,7 +83,84 @@ impl AdapterState {
             self.retired_turns.insert(session_id.to_string(), token);
         }
         self.resources.remove(session_id);
+        self.pending_restores.remove(session_id);
         true
+    }
+
+    fn require_idle(&self, session_id: &str) -> Result<(), AdapterError> {
+        if self.retired_turns.contains_key(session_id)
+            || self
+                .sessions
+                .get(session_id)
+                .is_some_and(|session| session.active_turn.is_some())
+        {
+            return Err(AdapterError::InvalidRequest(
+                "cannot restore a session with an active turn".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn publish_session(
+        &mut self,
+        session_id: String,
+        record: SessionRecord,
+        sessions: Vec<McpSession>,
+    ) -> Result<(), AdapterError> {
+        self.require_idle(&session_id)?;
+        self.pending_restores.remove(&session_id);
+        self.resources
+            .insert(session_id.clone(), SessionResources { sessions });
+        self.sessions.insert(session_id, record);
+        Ok(())
+    }
+}
+
+/// One snapshot held across MCP setup. A later restore of the same session has
+/// a distinct identity, even after a close and reopen.
+#[derive(Debug)]
+pub(crate) struct PendingRestore {
+    state: Arc<Mutex<AdapterState>>,
+    id: String,
+    token: CancellationToken,
+}
+
+impl PendingRestore {
+    fn stale_error() -> AdapterError {
+        AdapterError::InvalidRequest("session changed during restore".into())
+    }
+
+    pub(crate) async fn invalidated(&self) -> AdapterError {
+        self.token.cancelled().await;
+        Self::stale_error()
+    }
+
+    pub(crate) fn publish(
+        self,
+        record: SessionRecord,
+        sessions: Vec<McpSession>,
+    ) -> Result<(), AdapterError> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|error| AdapterError::Internal(error.to_string()))?;
+        if self.token.is_cancelled() {
+            return Err(Self::stale_error());
+        }
+        state.publish_session(self.id.clone(), record, sessions)
+    }
+}
+
+impl Drop for PendingRestore {
+    fn drop(&mut self) {
+        // Failed setup and dropped futures must release only their own snapshot.
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.token.is_cancelled() {
+            state.pending_restores.remove(&self.id);
+        }
     }
 }
 
@@ -418,6 +498,7 @@ impl SessionStore {
         session.model = meta.model;
         session.reasoning_effort = meta.reasoning_effort;
         session.max_tokens = meta.max_tokens;
+        state.pending_restores.remove(session_id);
         Ok(())
     }
 
@@ -437,8 +518,9 @@ impl SessionStore {
             .state
             .lock()
             .map_err(|e| AdapterError::Internal(e.to_string()))?;
-        let client_capabilities = guard.client_capabilities;
-        let session = guard.sessions.get_mut(session_id).ok_or_else(|| {
+        let state = &mut *guard;
+        let client_capabilities = state.client_capabilities;
+        let session = state.sessions.get_mut(session_id).ok_or_else(|| {
             AdapterError::InvalidParams(format!("unknown session id: {session_id}"))
         })?;
 
@@ -461,6 +543,7 @@ impl SessionStore {
             session.selected_content_used = true;
         }
         session.active_turn = Some(token);
+        state.pending_restores.remove(session_id);
 
         // Bump the last-activity timestamp on every prompt turn.
         session.updated_at = iso_timestamp_now();
@@ -875,21 +958,34 @@ impl SessionStore {
     }
 
     /// Validate the requested identity before restricting or scrubbing disk state.
-    pub(crate) fn load_persisted_record_for_restore(
+    pub(crate) fn begin_restore(
         &self,
         session_id: &str,
         cwd: &Path,
-    ) -> Result<PersistedSessionRecord, AdapterError> {
+    ) -> Result<(PersistedSessionRecord, PendingRestore), AdapterError> {
         let Some(persistence) = &self.persistence else {
             return Err(AdapterError::InvalidRequest(
                 "session/load requires filesystem persistence".to_string(),
             ));
         };
-        let _guard = self
+        let mut state = self
             .state
             .lock()
             .map_err(|error| AdapterError::Internal(error.to_string()))?;
-        persistence.load_record_for_restore(session_id, cwd)
+        state.require_idle(session_id)?;
+        let record = persistence.load_record_for_restore(session_id, cwd)?;
+        let token = CancellationToken::new();
+        state
+            .pending_restores
+            .insert(session_id.to_owned(), token.clone().drop_guard());
+        Ok((
+            record,
+            PendingRestore {
+                state: Arc::clone(&self.state),
+                id: session_id.to_owned(),
+                token,
+            },
+        ))
     }
 
     /// Return the absolute path to the session's `history.jsonl` file, if
@@ -1012,6 +1108,8 @@ impl SessionStore {
             .lock()
             .map_err(|e| AdapterError::Internal(e.to_string()))?;
         let deleted_from_memory = state.remove_session(session_id);
+        // A restore may also be connecting for a session that only exists on disk.
+        state.pending_restores.remove(session_id);
         // Like history commits, deletion runs on the blocking pool. Serialize
         // both disk and memory with save_history so a pending save cannot
         // resurrect a deleted session after this method returns.
@@ -1037,25 +1135,10 @@ impl SessionStore {
         record: SessionRecord,
         sessions: Vec<McpSession>,
     ) -> Result<(), AdapterError> {
-        let mut state = self
-            .state
+        self.state
             .lock()
-            .map_err(|e| AdapterError::Internal(e.to_string()))?;
-        if state.retired_turns.contains_key(&session_id)
-            || state
-                .sessions
-                .get(&session_id)
-                .is_some_and(|session| session.active_turn.is_some())
-        {
-            return Err(AdapterError::InvalidRequest(
-                "cannot restore a session with an active turn".into(),
-            ));
-        }
-        state
-            .resources
-            .insert(session_id.clone(), SessionResources { sessions });
-        state.sessions.insert(session_id, record);
-        Ok(())
+            .map_err(|e| AdapterError::Internal(e.to_string()))?
+            .publish_session(session_id, record, sessions)
     }
 
     #[cfg(test)]
@@ -1202,6 +1285,7 @@ impl SessionStore {
                 persistence.clear_history(&session.persisted_meta(&session_id))?;
             }
             session.history.clear();
+            state.pending_restores.remove(&session_id);
             Ok(())
         })
         .await

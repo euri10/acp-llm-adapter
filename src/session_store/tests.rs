@@ -240,6 +240,48 @@ fn closing_an_active_session_cancels_its_owned_turn() -> Result<(), Box<dyn std:
     Ok(())
 }
 
+#[test_log::test(tokio::test)]
+async fn pending_restore_owns_only_its_snapshot() -> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!("acp-restore-{}", Uuid::new_v4()));
+    let store = crate::test_store().with_persistence(FilesystemSessionStore::new(&root));
+    let id = "restore";
+    let cwd = std::path::Path::new("/tmp");
+    store.insert_session_with_resources(id.into(), idle_record("/tmp")?, Vec::new())?;
+    store.save_history(id, &[ChatMessage::user("before clear")])?;
+
+    let begin = || store.begin_restore(id, cwd).map(|(_, restore)| restore);
+    let abandoned = begin()?;
+    drop(abandoned);
+    assert!(
+        store
+            .state
+            .lock()
+            .map_err(|error| error.to_string())?
+            .pending_restores
+            .is_empty()
+    );
+
+    let older = begin()?;
+    let newer = begin()?;
+    assert!(older.publish(idle_record("/tmp")?, Vec::new()).is_err());
+    newer.publish(idle_record("/tmp")?, Vec::new())?;
+
+    let before_clear = begin()?;
+    store.clear_history(id).await?;
+    assert!(
+        before_clear
+            .publish(idle_record("/tmp")?, Vec::new())
+            .is_err()
+    );
+    assert!(store.remove_session(id)?);
+    let disk_only = begin()?;
+    assert!(store.delete_session(id)?);
+    assert!(disk_only.publish(idle_record("/tmp")?, Vec::new()).is_err());
+    assert!(store.lookup_session(id).is_err());
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
 #[test_log::test]
 fn removed_active_session_cannot_be_republished_before_cleanup()
 -> Result<(), Box<dyn std::error::Error>> {

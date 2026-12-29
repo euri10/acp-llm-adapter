@@ -10,6 +10,7 @@
 // this, the unused half is a dead_code error under the crate's deny(warnings).
 #![allow(dead_code)]
 
+use std::collections::HashMap;
 use std::error::Error;
 use std::process::Stdio;
 use std::time::Duration;
@@ -46,6 +47,8 @@ pub(crate) struct Serve {
     /// it asks permission is the difference between a status that informs and
     /// one that lies (daa-reep).
     pub(crate) received: Vec<Value>,
+    /// Concurrent requests can complete in either order.
+    deferred_responses: HashMap<u64, Value>,
     next_id: u64,
 }
 
@@ -108,6 +111,7 @@ impl Serve {
             lines: BufReader::new(stdout).lines(),
             session_id: String::new(),
             received: Vec::new(),
+            deferred_responses: HashMap::new(),
             next_id: 1,
         };
 
@@ -222,6 +226,9 @@ impl Serve {
         mut until: impl FnMut() -> bool,
         option_id: Option<&str>,
     ) -> Result<Stopped, Box<dyn Error>> {
+        if let Some(response) = until_id.and_then(|id| self.deferred_responses.remove(&id)) {
+            return Ok(Stopped::Response(Box::new(response)));
+        }
         let deadline = tokio::time::Instant::now() + limit;
         loop {
             if until() {
@@ -254,10 +261,14 @@ impl Serve {
                     .await?;
                 continue;
             }
-            if message.get("method").is_none()
-                && until_id.is_some_and(|id| message.get("id").and_then(Value::as_u64) == Some(id))
-            {
-                return Ok(Stopped::Response(Box::new(message)));
+            if message.get("method").is_none() {
+                if let Some(id) = message.get("id").and_then(Value::as_u64) {
+                    if until_id == Some(id) {
+                        return Ok(Stopped::Response(Box::new(message)));
+                    }
+                    self.deferred_responses.insert(id, message);
+                }
+                continue;
             }
             if message.get("method").is_some() && message.get("id").is_some() {
                 return Ok(Stopped::ClientRequest(Box::new(message)));

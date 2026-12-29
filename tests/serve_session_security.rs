@@ -2,6 +2,8 @@
 #![cfg(unix)]
 
 mod acp_client;
+#[path = "acp_client/delayed_mcp.rs"]
+mod delayed_mcp;
 
 use std::error::Error;
 use std::os::unix::fs::PermissionsExt;
@@ -111,6 +113,145 @@ async fn close(serve: &mut Serve, id: &str) -> Result<(), Box<dyn Error>> {
 async fn stop(serve: &mut Serve) -> Result<(), Box<dyn Error>> {
     serve.disconnect();
     assert!(serve.wait(Duration::from_secs(10)).await?.success());
+    Ok(())
+}
+
+#[test_log::test(tokio::test)]
+async fn delayed_load_preserves_acknowledged_plan_across_restart() -> Result<(), Box<dyn Error>> {
+    let root = TestRoot::new()?;
+    let mut serve = root.start(json!([]), false).await?;
+    let id = serve.session_id().to_owned();
+    prompt(&mut serve, &id, "original").await?;
+    let mark = start_restore(&root, &mut serve, "session/load").await?;
+    let set = serve
+        .request(
+            "session/set_mode",
+            &json!({"sessionId":id, "modeId":"plan"}),
+        )
+        .await?;
+    assert!(set.get("result").is_some(), "{set}");
+    reject_restore(&root, &mut serve, mark).await?;
+    prompt(&mut serve, &id, "after restore").await?;
+    stop(&mut serve).await?;
+
+    let mut restarted = root.start(json!([]), false).await?;
+    let restored = restarted
+        .request(
+            "session/load",
+            &json!({"sessionId":id, "cwd":root.0, "mcpServers":[]}),
+        )
+        .await?;
+    assert_eq!(
+        restored.pointer("/result/modes/currentModeId"),
+        Some(&json!("plan")),
+        "{restored}"
+    );
+    stop(&mut restarted).await
+}
+
+async fn start_restore(
+    root: &TestRoot,
+    serve: &mut Serve,
+    method: &str,
+) -> Result<usize, Box<dyn Error>> {
+    let mark = serve.updates("user_message_chunk").len();
+    serve
+        .send(&json!({
+            "jsonrpc":"2.0", "id":100, "method":method,
+            "params":{"sessionId":serve.session_id(), "cwd":root.0,
+                "mcpServers":[delayed_mcp::server(&root.0)?, root.server("next")?]}
+        }))
+        .await?;
+    delayed_mcp::wait(&root.0).await?;
+    Ok(mark)
+}
+
+async fn reject_restore(
+    root: &TestRoot,
+    serve: &mut Serve,
+    mark: usize,
+) -> Result<(), Box<dyn Error>> {
+    // Keep the first server stalled. The mutation must interrupt setup.
+    let reply = serve
+        .pump(Duration::from_secs(3), Some(100), || false)
+        .await?;
+    let acp_client::Stopped::Response(response) = reply else {
+        return Err(format!("missing restore response: {reply:?}").into());
+    };
+    assert_eq!(
+        response.pointer("/error/code"),
+        Some(&json!(-32600)),
+        "{response}"
+    );
+    assert_eq!(
+        response.pointer("/error/data"),
+        Some(&json!("session changed during restore"))
+    );
+    assert_eq!(
+        serve.updates("user_message_chunk").len(),
+        mark,
+        "stale history was replayed"
+    );
+    #[cfg(target_os = "linux")]
+    {
+        let pid = std::fs::read_to_string(root.0.join("connecting"))?
+            .trim()
+            .parse::<u32>()?;
+        let process = PathBuf::from(format!("/proc/{pid}"));
+        // Wait for reaping as well as termination, while the adapter stays alive.
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while process.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .map_err(|_| "stale MCP child was not reaped")?;
+    }
+    assert!(
+        !root.0.join("connections").exists(),
+        "started a second server"
+    );
+    delayed_mcp::release(&root.0)?;
+    Ok(())
+}
+
+#[test_log::test(tokio::test)]
+async fn delayed_resume_cannot_revive_removed_session() -> Result<(), Box<dyn Error>> {
+    for method in ["session/delete", "session/close"] {
+        let root = TestRoot::new()?;
+        let mut serve = root.start(json!([]), false).await?;
+        let id = serve.session_id().to_owned();
+        prompt(&mut serve, &id, "original").await?;
+        let mark = start_restore(&root, &mut serve, "session/resume").await?;
+        let removed = serve.request(method, &json!({"sessionId":id})).await?;
+        assert!(removed.get("result").is_some(), "{removed}");
+        reject_restore(&root, &mut serve, mark).await?;
+        let late = serve
+            .request(
+                "session/prompt",
+                &json!({
+                    "sessionId":id, "prompt":[{"type":"text","text":"late"}]
+                }),
+            )
+            .await?;
+        assert!(late.get("error").is_some(), "{late}");
+        if method == "session/delete" {
+            assert!(!root.session(&id).exists());
+            let listed = serve.request("session/list", &json!({})).await?;
+            assert_eq!(listed.pointer("/result/sessions"), Some(&json!([])));
+        } else {
+            let retry = serve
+                .request(
+                    "session/resume",
+                    &json!({
+                        "sessionId":id, "cwd":root.0, "mcpServers":[]
+                    }),
+                )
+                .await?;
+            assert!(retry.get("result").is_some(), "{retry}");
+        }
+        stop(&mut serve).await?;
+    }
     Ok(())
 }
 

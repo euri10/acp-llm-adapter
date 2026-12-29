@@ -129,6 +129,23 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync + 'static>> {
         return Ok(());
     }
 
+    // Let restore tests hold initialization open without a shell or subprocess.
+    if let Some(marker) = std::env::var_os("MCP_FIXTURE_PAUSE_FILE").map(PathBuf::from) {
+        let path = marker.clone();
+        blocking::unblock(move || std::fs::write(path, format!("{}\n", std::process::id())))
+            .await?;
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let path = marker.clone();
+                if !blocking::unblock(move || path.try_exists()).await? {
+                    return Ok::<_, std::io::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await??;
+    }
+
     let server = StdioFixtureServer {
         launch_arg: std::env::args()
             .nth(1)

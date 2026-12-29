@@ -888,7 +888,11 @@ pub(crate) async fn run_command_tool_execution(
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let combined_output = render_command_output(&stdout, &stderr, output.status.code());
+    let status = output
+        .status
+        .code()
+        .map_or_else(|| "signal".to_owned(), |code| code.to_string());
+    let combined_output = render_command_output(&stdout, &stderr, &status);
     let (display_output, truncated) = truncate_tool_output(&combined_output, COMMAND_OUTPUT_LIMIT);
 
     ToolExecution {
@@ -996,8 +1000,12 @@ pub(crate) async fn run_command_via_terminal(
 
     let exit_code = wait_response.exit_status.exit_code;
     let success = exit_code == Some(0);
-    let exit_code_i32 = exit_code.and_then(|code| i32::try_from(code).ok());
-    let combined_output = render_command_output(&output_response.output, "", exit_code_i32);
+    let status = match exit_code {
+        Some(code) => code.to_string(),
+        None if wait_response.exit_status.signal.is_some() => "signal".to_owned(),
+        None => "unknown".to_owned(),
+    };
+    let combined_output = render_command_output(&output_response.output, "", &status);
     let (display_output, truncated) = truncate_tool_output(&combined_output, COMMAND_OUTPUT_LIMIT);
 
     ToolExecution {
@@ -1628,11 +1636,12 @@ pub(crate) fn render_tool_lines(
     output
 }
 
-pub(crate) fn render_command_output(stdout: &str, stderr: &str, exit_code: Option<i32>) -> String {
-    let mut output = String::new();
+fn render_command_output(stdout: &str, stderr: &str, status: &str) -> String {
+    // The model receives only this text. Put the status before any truncation.
+    let mut output = format!("command exited with status {status}");
 
     if !stdout.is_empty() {
-        output.push_str("stdout:\n");
+        output.push_str("\nstdout:\n");
         output.push_str(stdout);
         if !stdout.ends_with('\n') {
             output.push('\n');
@@ -1640,19 +1649,11 @@ pub(crate) fn render_command_output(stdout: &str, stderr: &str, exit_code: Optio
     }
 
     if !stderr.is_empty() {
-        if !output.is_empty() {
-            output.push('\n');
-        }
-        output.push_str("stderr:\n");
+        output.push_str("\nstderr:\n");
         output.push_str(stderr);
         if !stderr.ends_with('\n') {
             output.push('\n');
         }
-    }
-
-    if output.is_empty() {
-        let status = exit_code.map_or_else(|| "signal".to_string(), |code| code.to_string());
-        let _ = write!(output, "command exited with status {status}");
     }
 
     output

@@ -8,6 +8,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0](https://github.com/euri10/acp-llm-adapter/compare/v0.10.5...v0.11.0) - 2026-12-29
+
+### Fixed
+
+- Cancel a pending restore when the session changes during MCP setup. This
+  keeps newer prompts and settings intact and prevents a deleted session
+  from reappearing.
+- Stop the turn when the latest tool calls and results cannot fit in the
+  next model request. The full results stay in session history.
+- Discard unfinished tool calls on a token limit or refusal so the session
+  can be reloaded and continued.
+- Reject ambiguous MCP tool names during session creation and restore.
+- Include command exit status before output from both local and editor
+  terminals, even when the output is truncated.
+
+### Tests
+
+- Check saved session titles and the full approved edit preview in agentic.nvim.
+
 ## [0.10.5](https://github.com/euri10/acp-llm-adapter/compare/v0.10.4...v0.10.5) - 2026-12-29
 
 ### Added

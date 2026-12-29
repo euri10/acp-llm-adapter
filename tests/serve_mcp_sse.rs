@@ -103,8 +103,12 @@ impl Drop for Fixture {
 }
 
 fn servers(server: &LegacyServer) -> Value {
-    json!([{"type": "sse", "name": "legacy", "url": server.url,
-        "headers": [{"name": "Authorization", "value": TOKEN}]}])
+    json!([server_config(server, "legacy")])
+}
+
+fn server_config(server: &LegacyServer, name: &str) -> Value {
+    json!({"type": "sse", "name": name, "url": server.url,
+        "headers": [{"name": "Authorization", "value": TOKEN}]})
 }
 
 async fn complete(
@@ -142,6 +146,79 @@ async fn wait_closed(server: &LegacyServer) -> Result<(), Box<dyn Error>> {
         "legacy session was replayed"
     );
     Ok(())
+}
+
+#[test_log::test(tokio::test)]
+async fn ambiguous_tools_on_one_server_prevent_session_creation() -> Result<(), Box<dyn Error>> {
+    let fixture = Fixture::new().await?;
+    let mut serve = fixture.start(json!([])).await?;
+    let server = LegacyServer::with_behavior(None, Behavior::AmbiguousTools).await?;
+    let response = serve
+        .request(
+            "session/new",
+            &json!({"cwd": fixture.root, "mcpServers": servers(&server)}),
+        )
+        .await?;
+    assert_eq!(response.pointer("/error/code"), Some(&json!(-32602)));
+    assert_eq!(
+        response.pointer("/error/data"),
+        Some(&json!("ambiguous MCP tool name"))
+    );
+    wait_closed(&server).await?;
+    let left = LegacyServer::start(None).await?;
+    let right = LegacyServer::start(None).await?;
+    let created = serve
+        .request(
+            "session/new",
+            &json!({"cwd": fixture.root,
+                "mcpServers": [server_config(&left, "alpha-b"), server_config(&right, "alpha-c")]}),
+        )
+        .await?;
+    assert!(created.pointer("/result/sessionId").is_some(), "{created}");
+    serve.disconnect();
+    assert!(serve.wait(LIMIT).await?.success());
+    wait_closed(&left).await?;
+    wait_closed(&right).await
+}
+
+#[test_log::test(tokio::test)]
+async fn ambiguous_tools_across_servers_preserve_the_original_session_on_restore()
+-> Result<(), Box<dyn Error>> {
+    let fixture = Fixture::new().await?;
+    let original = LegacyServer::start(None).await?;
+    let mut serve = fixture.start(servers(&original)).await?;
+    let id = serve.start_prompt("persist").await?;
+    complete(&mut serve, id, Some("allow_once"), "end_turn").await?;
+
+    for method in ["session/load", "session/resume"] {
+        let left = LegacyServer::start(None).await?;
+        let right = LegacyServer::start(None).await?;
+        let response = serve
+            .request(
+                method,
+                &json!({"sessionId": serve.session_id(), "cwd": fixture.root,
+                    "mcpServers": [server_config(&left, "alpha-b"), server_config(&right, "alpha_b")]}),
+            )
+            .await?;
+        assert_eq!(
+            response.pointer("/error/code"),
+            Some(&json!(-32602)),
+            "{method}"
+        );
+        assert_eq!(
+            response.pointer("/error/data"),
+            Some(&json!("ambiguous MCP tool name"))
+        );
+        wait_closed(&left).await?;
+        wait_closed(&right).await?;
+    }
+
+    let id = serve.start_prompt("still connected").await?;
+    complete(&mut serve, id, Some("allow_once"), "end_turn").await?;
+    assert_eq!(original.observed.calls.load(Ordering::SeqCst), 2);
+    serve.disconnect();
+    assert!(serve.wait(LIMIT).await?.success());
+    wait_closed(&original).await
 }
 
 #[test_log::test(tokio::test)]

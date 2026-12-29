@@ -129,6 +129,7 @@ fn validation_message(detail: &str, fallback: &'static str) -> &'static str {
     }
     [
         "unknown session id",
+        "session changed during restore",
         "unknown permission option selected",
         "unsupported permission outcome variant",
         "unsupported max_tokens value",
@@ -137,6 +138,7 @@ fn validation_message(detail: &str, fallback: &'static str) -> &'static str {
         "failed to start MCP server",
         "failed to initialize MCP server",
         "failed to list MCP tools",
+        "ambiguous MCP tool name",
         "invalid HTTP header name",
         "invalid HTTP header value",
         "binary resource prompt blocks are not supported",
@@ -144,6 +146,7 @@ fn validation_message(detail: &str, fallback: &'static str) -> &'static str {
         "only text, resource link, and text resource prompt blocks are supported",
         "prompt must include non-empty text",
         "current prompt exceeds request size limit",
+        "The latest tool calls and results exceed the request size limit. No further model request was sent.",
         "session/load requires filesystem persistence",
         "selected-content prompts require text snapshots",
         "selected-content deadline exceeded",

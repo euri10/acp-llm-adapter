@@ -20,6 +20,10 @@ use tokio::process::Command;
 #[path = "serve_protocol_v2/promotion.rs"]
 mod promotion;
 
+#[cfg(all(unix, feature = "protocol-v2"))]
+#[path = "acp_client/delayed_mcp.rs"]
+mod delayed_mcp;
+
 /// Spawn `serve` on the mock backend and return its reply to one `initialize`.
 async fn initialize(params: Value) -> Result<Value, Box<dyn Error>> {
     let state_dir = std::env::temp_dir().join(format!("acp-v2-test-{}", uuid::Uuid::new_v4()));
@@ -286,6 +290,107 @@ fn kinds(updates: &[Value]) -> Vec<String> {
             }
         })
         .collect()
+}
+
+#[cfg(all(unix, feature = "protocol-v2"))]
+#[test_log::test(tokio::test)]
+async fn delayed_v2_resume_rejects_only_changes_to_its_session() -> Result<(), Box<dyn Error>> {
+    let mut connection = V2Connection::start().await?;
+    let cwd = connection.state_dir.clone();
+    let (id, _) = connection.new_session(&cwd).await?;
+    let (other, _) = connection.new_session(&cwd).await?;
+    let plan = |session: &str| json!({"sessionId":session, "configId":"mode", "type":"id", "value":"plan"});
+    let prompt = |text: &str| json!({"sessionId":id, "prompt":[{"type":"text", "text":text}]});
+    let mark = connection.notifications.len();
+    connection
+        .request("session/prompt", prompt("original"))
+        .await?;
+    connection.until_idle(mark).await?;
+
+    for change in ["other", "turn", "plan"] {
+        let resume = connection
+            .send(
+                "session/resume",
+                json!({
+                    "sessionId":id, "cwd":cwd, "replayFrom":{"type":"start"},
+                    "mcpServers":[delayed_mcp::server(&cwd)?]
+                }),
+            )
+            .await?;
+        delayed_mcp::wait(&cwd).await?;
+        let mark = connection.notifications.len();
+        let mutation = if change == "turn" {
+            connection
+                .send("session/prompt", prompt("completed during restore"))
+                .await?
+        } else {
+            connection
+                .send(
+                    "session/set_config_option",
+                    plan(if change == "other" { &other } else { &id }),
+                )
+                .await?
+        };
+        // Either request can complete first. Only the unrelated mutation
+        // needs the stalled peer released to complete the restore.
+        let mut updated = false;
+        let mut restored = false;
+        while !updated || !restored {
+            let message = connection.next_message().await?;
+            if message["id"] == mutation {
+                assert!(message.get("result").is_some(), "{message}");
+                updated = true;
+                if change == "other" {
+                    delayed_mcp::release(&cwd)?;
+                }
+            } else if message["id"] == resume {
+                if change == "other" {
+                    assert!(message.get("result").is_some(), "{message}");
+                } else {
+                    assert_eq!(message["error"]["code"], -32600, "{change}: {message}");
+                }
+                restored = true;
+            }
+        }
+        if change == "turn" {
+            let turn = connection.until_idle(mark).await?;
+            assert_eq!(
+                turn.last().and_then(|update| update.get("stopReason")),
+                Some(&json!("end_turn"))
+            );
+        }
+        if change != "other" {
+            delayed_mcp::release(&cwd)?;
+            assert!(
+                !connection.notifications[mark..]
+                    .iter()
+                    .any(|message| message.pointer("/params/update/content")
+                        == Some(&prompt("original")["prompt"])),
+                "stale session replayed"
+            );
+        }
+    }
+    let mark = connection.notifications.len();
+    let restored = connection
+        .request(
+            "session/resume",
+            json!({"sessionId":id, "cwd":cwd, "replayFrom":{"type":"start"}}),
+        )
+        .await?;
+    assert!(
+        restored["result"]["configOptions"]
+            .as_array()
+            .is_some_and(|options| options
+                .iter()
+                .any(|option| option["configId"] == "mode" && option["currentValue"] == "plan")),
+        "{restored}"
+    );
+    assert!(connection.notifications[mark..].iter().any(|message| {
+        let update = &message["params"]["update"];
+        update["sessionUpdate"] == "user_message"
+            && update["content"] == prompt("completed during restore")["prompt"]
+    }));
+    connection.stop().await
 }
 
 #[cfg(feature = "protocol-v2")]

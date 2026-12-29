@@ -7,7 +7,7 @@ in the Lua file.
 
 ## Tested boundary
 
-Checked on 2026-12-29 on Linux x86_64 with adapter **v0.10.5**, agentic.nvim
+Checked on 2026-12-29 on Linux x86_64 with adapter **v0.11.0**, agentic.nvim
 [`cbc1fc974aca2891fe3e50c37e0f9458de3bef79`](https://github.com/carlos-algms/agentic.nvim/tree/cbc1fc974aca2891fe3e50c37e0f9458de3bef79),
 and Neovim **0.12.5** and **0.14.0-dev-146+g9e12583694**. The check uses a
 locked Cargo build and the pinned plugin source.
