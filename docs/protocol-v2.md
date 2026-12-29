@@ -44,9 +44,11 @@ On 2026-11-24, `Cargo.lock` resolves SDK 5.4.0 and schema 1.19.0;
 feature. The earlier editor and protocol-status observations remain dated
 evidence, not a new editor or protocol-stability check.
 
-On 2026-12-14, ACP lists v1 as Latest and v2 as Preview. SDK 5.7.0 and
-schema 1.23.1 still require `unstable_protocol_v2`. Both the default
-dual-protocol build and the explicit v1-only build passed negotiation tests.
+On 2026-12-29, [ACP](https://agentclientprotocol.com/protocol/v2/overview)
+lists v1 as Latest and v2 as Preview. [Rust SDK 5.9.0](https://agentclientprotocol.github.io/rust-sdk/protocol-v2.html)
+and schema 1.25.0 still require `unstable_protocol_v2`. The schema now allows
+partial usage updates. The adapter sends both `used` and `size` on every
+`usage_update` and includes the cumulative USD cost only when known.
 
 Real-editor QA (`daa-ltct`) completed on 2026-11-06. Zed 1.27.0-pre includes
 the v2 client, but its
