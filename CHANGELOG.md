@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.1](https://github.com/euri10/acp-llm-adapter/compare/v0.11.0...v0.11.1) - 2026-12-29
+
+### Other
+
+- *(beads)* close the live proxy reaping issue after maintainer confirmation
+
 ## [0.11.0](https://github.com/euri10/acp-llm-adapter/compare/v0.10.5...v0.11.0) - 2026-12-29
 
 ### Fixed
